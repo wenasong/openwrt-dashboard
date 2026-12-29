@@ -1,32 +1,27 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ruijie-hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/ruijie-hero-light.svg" />
-  <img alt="Ruijie RG-MA3036 OpenWrt Dashboard" src="docs/assets/ruijie-hero-light.svg" width="100%" />
-</picture>
+# OpenWrt Dashboard
 
-<br />
-
-[![Release](https://img.shields.io/github/v/release/mohikhwan/ruijie-rg-ma3036-dashboard?style=for-the-badge&color=0ea5e9&label=Release)](https://github.com/mohikhwan/ruijie-rg-ma3036-dashboard/releases/latest)
-[![Hardware](https://img.shields.io/badge/Hardware-VeloCloud%20Edge%20510%20%7C%20OpenWrt%20x86%2FARM-00b894?style=for-the-badge)](docs/decisions/ADR-001-openwrt-snapshot-backend-portability.md)
-[![OpenWrt](https://img.shields.io/badge/OpenWrt-24.10%20%2F%20SNAPSHOT%20%26%2015.05-4f46e5?style=for-the-badge)](https://openwrt.org/)
-[![Stack](https://img.shields.io/badge/Stack-React%2019%20%2B%20Lua%20CGI-6366f1?style=for-the-badge)](docs/decisions/ADR-001-openwrt-snapshot-backend-portability.md)
-[![Footprint](https://img.shields.io/badge/Overlay-~760%20KB-10b981?style=for-the-badge)](docs/decisions/ADR-003-multiwan-telemetry-and-nand-wear.md)
+[![Release](https://img.shields.io/github/v/release/wenasong/openwrt-dashboard?style=for-the-badge&color=0ea5e9&label=Release)](https://github.com/wenasong/openwrt-dashboard/releases/latest)
+[![OpenWrt](https://img.shields.io/badge/OpenWrt-23.05%20%7C%2024.10%20%7C%20SNAPSHOT-4f46e5?style=for-the-badge)](https://openwrt.org/)
+[![Architectures](https://img.shields.io/badge/Arch-x86__64%20%7C%20ARM64%20%7C%20ARM%20%7C%20MIPS%20%7C%20RISC--V-00b894?style=for-the-badge)](docs/decisions/ADR-001-openwrt-snapshot-backend-portability.md)
+[![Stack](https://img.shields.io/badge/Stack-React%2019%20%2B%20Lua%20%2F%20ubus-6366f1?style=for-the-badge)](docs/decisions/ADR-001-openwrt-snapshot-backend-portability.md)
+[![Flash Wear](https://img.shields.io/badge/Flash%20Writes-Zero%20Steady--State-10b981?style=for-the-badge)](docs/decisions/ADR-003-multiwan-telemetry-and-nand-wear.md)
 [![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-f59e0b?style=for-the-badge)](https://www.conventionalcommits.org/)
 
 <p align="center">
-  <strong>Modern Crisp Light &amp; Dark Glass web dashboard for OpenWrt routers — tested on VeloCloud Edge 510-LTE (OpenWrt SNAPSHOT <code>x86/64</code>, port <code>80</code>) and backward-compatible with Ruijie RG-MA3036 (OpenWrt <code>15.05.1</code>, port <code>8088</code>).</strong><br />
-  Runs natively on OpenWrt's <strong>Lua + <code>uhttpd</code> + <code>ubus</code></strong> stack — <strong>zero Node.js required on the router</strong> and <strong>zero steady-state flash writes</strong>.
+  <strong>A modern, zero-flash dark-first telemetry &amp; management dashboard for any OpenWrt router or x86/ARM network appliance.</strong><br />
+  Built with <strong>React 19 + Tailwind CSS v4</strong> and a native <strong>Lua + <code>uhttpd</code> + <code>ubus</code></strong> CGI backend — <strong>zero Node.js on the router</strong>, standard port <code>80</code>/<code>443</code>, and <strong>zero steady-state flash writes</strong>.
 </p>
 
 <p align="center">
   <a href="#-screenshots">Screenshots</a> •
-  <a href="#-key-features">Key Features</a> •
+  <a href="#-automatic-hardware--capability-discovery">Auto-Discovery</a> •
+  <a href="#-key-features">Features</a> •
   <a href="#%EF%B8%8F-architecture">Architecture</a> •
-  <a href="#-installation">Installation</a> •
-  <a href="#-architecture-decision-records-adrs">ADRs</a> •
-  <a href="#-mini-server-telemetry-agent">Telemetry Agent</a>
+  <a href="#-quick-install">Quick Install</a> •
+  <a href="#-reference-tested-hardware">Reference Hardware</a> •
+  <a href="#-mini-server-telemetry-agent">Mini Server Agent</a>
 </p>
 
 </div>
@@ -34,74 +29,52 @@
 ---
 
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desktop-overview-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/desktop-overview-light.png" />
-    <img alt="Ruijie RG-MA3036 Dashboard Overview" src="docs/assets/desktop-overview-light.png" width="100%" />
-  </picture>
-  <sub><em>Adaptive preview — automatically switches between Light &amp; Dark Mode to match your GitHub theme.</em></sub>
+  <img src="docs/screenshots/overview.png" alt="OpenWrt Dashboard — Full-Page Dark Mode Overview" width="100%" />
+  <sub><em>Router &amp; Homelab Overview — dark-first frosted-glass UI with real CPU/ISA telemetry, uniform RJ45 port state, Multi-WAN failover, and QManager-style 4G/5G cellular metrics.</em></sub>
 </div>
+
+---
+
+## 🔍 Automatic Hardware & Capability Discovery
+
+One single codebase adapts automatically to **any OpenWrt 23.05, 24.10, or SNAPSHOT board** (`x86_64`, `ARM64`, `ARM`, `MIPS`, `RISC-V`) with zero hardcoded board assumptions:
+
+- **CPU Model, Topology & Hardware ISA** — Parses `/proc/cpuinfo` and `cpufreq` to report the real CPU model name, `xC/xT` physical-core / logical-thread count, live clock frequency (`MHz`), architecture (`x86_64`, `ARM64`, `ARM`, `MIPS`, `RISC-V`), and hardware instruction sets (`AES-NI`, `AVX-512`, `AVX2`, `SSE4.2`, `PCLMUL`, `SHA-NI`, `RDRAND`, `VT-x`, `AMD-V`, `NEON`, `CRC32`, `SVE`, `LSE`).
+- **Multi-Sensor Thermal Discovery** — Automatically reads both `/sys/class/thermal/thermal_zone*` and `/sys/class/hwmon/hwmon*/temp*_input` (CPU `coretemp` sensors, board sensors, and Wi-Fi radio thermals).
+- **Physical Ethernet Port Detection** — Supports `swconfig`, DSA switch ports, and direct PCIe NICs (`/sys/class/net/eth0`–`eth7`) with live link speed, duplex, and uniform state-driven indicators (blue when connected, muted grey when disconnected).
+- **Multi-WAN (`mwan3`) Failover Panel** — Automatically appears on **Overview** and **Network** whenever `mwan3` is registered on `ubus`, showing tier/metric-sorted uplinks, active routing policy share, live RX/TX throughput, uptime/downtime, score/lost counts, and reachability probe targets.
+- **4G / 5G Cellular (`ModemManager`) Card** — Automatically renders a QManager-inspired cellular card whenever a ModemManager modem is detected, featuring a 5-bar signal strength meter, segmented **RSRP / RSRQ / SINR / RSSI** RF quality tiles, carrier/PLMN & SIM status, masked/toggleable ICCID & IMEI, APN/IPv4/traffic counters, and 1-click **Reconnect LTE**.
+- **Dynamic LuCI Routes & Non-Stacking Menu** — Probes registered LuCI modules so shortcuts never 404 across OpenWrt versions (`routesj` vs `routes`, `logs/syslog` vs `syslog`, `mounts` vs `system`, `modemmanager`, `wireless` vs `ttyd`). Registers **Status → Dashboard** at `order: 90` with a theme-aware embed container (`?embed=1`) so `/cgi-bin/luci/` stays native.
 
 ---
 
 ## 📸 Screenshots
 
-### Desktop — Light & Dark Mode
-
 <table>
   <tr>
     <td align="center" width="50%">
-      <strong>Overview — Crisp Light Glass</strong><br /><br />
-      <img src="docs/assets/desktop-overview-light.png" alt="Desktop Overview Light Mode" width="100%" />
+      <strong>Network, Clients, DHCP ACL &amp; Speedtest</strong><br /><br />
+      <img src="docs/screenshots/network.png" alt="Network, Connected Clients, DHCP Access Control & Speedtest" width="100%" />
     </td>
     <td align="center" width="50%">
-      <strong>Overview — Deep Slate Dark Mode</strong><br /><br />
-      <img src="docs/assets/desktop-overview-dark.png" alt="Desktop Overview Dark Mode" width="100%" />
+      <strong>System, Schedules, Backup &amp; OTA Updater</strong><br /><br />
+      <img src="docs/screenshots/system.png" alt="System, Storage, Processes, Logs, Schedules & OTA Updater" width="100%" />
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <strong>Network, ISP Health &amp; Client Uptime (Light)</strong><br /><br />
-      <img src="docs/assets/desktop-network-light.png" alt="Desktop Network & Clients Light Mode" width="100%" />
+      <strong>Notifications Center &amp; 17 Bot Alert Templates</strong><br /><br />
+      <img src="docs/screenshots/notifications.png" alt="Notifications Center & Bot Alert Templates" width="100%" />
     </td>
     <td align="center" width="50%">
-      <strong>Network, ISP Health &amp; Client Uptime (Dark)</strong><br /><br />
-      <img src="docs/assets/desktop-network-dark.png" alt="Desktop Network & Clients Dark Mode" width="100%" />
+      <strong>Connection Settings &amp; Quick Services Dock</strong><br /><br />
+      <img src="docs/screenshots/settings.png" alt="Connection Settings & Quick Services Dock" width="100%" />
     </td>
   </tr>
   <tr>
-    <td align="center" width="50%">
-      <strong>Mini Servers Fleet &amp; Live Gauges (Light)</strong><br /><br />
-      <img src="docs/assets/desktop-servers-light.png" alt="Desktop Mini Servers Light Mode" width="100%" />
-    </td>
-    <td align="center" width="50%">
-      <strong>IP Cameras (CCTV) &amp; RTSP Probe (Dark)</strong><br /><br />
-      <img src="docs/assets/desktop-cameras-dark.png" alt="Desktop IP Cameras Dark Mode" width="100%" />
-    </td>
-  </tr>
-</table>
-
-### Mobile & PWA Experience
-
-Install directly to your iOS or Android home screen as a fullscreen **Progressive Web App (PWA)** with safe-area support and sticky navigation.
-
-<table>
-  <tr>
-    <td align="center" width="25%">
-      <strong>Overview (Light)</strong><br /><br />
-      <img src="docs/assets/mobile-overview-light.png" alt="Mobile Overview Light Mode" width="100%" />
-    </td>
-    <td align="center" width="25%">
-      <strong>Overview (Dark)</strong><br /><br />
-      <img src="docs/assets/mobile-overview-dark.png" alt="Mobile Overview Dark Mode" width="100%" />
-    </td>
-    <td align="center" width="25%">
-      <strong>Network &amp; ISP (Light)</strong><br /><br />
-      <img src="docs/assets/mobile-network-light.png" alt="Mobile Network & Clients Light Mode" width="100%" />
-    </td>
-    <td align="center" width="25%">
-      <strong>IP Cameras (Dark)</strong><br /><br />
-      <img src="docs/assets/mobile-cameras-dark.png" alt="Mobile IP Cameras Dark Mode" width="100%" />
+    <td align="center" colspan="2">
+      <strong>Zero-Flash Dark-First Glass Login</strong><br /><br />
+      <img src="docs/screenshots/login.png" alt="Dark-First Glass Login Screen" width="75%" />
     </td>
   </tr>
 </table>
@@ -113,42 +86,32 @@ Install directly to your iOS or Android home screen as a fullscreen **Progressiv
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h4>📡 Router Overview, LTE Modem &amp; Hardware Telemetry</h4>
-      Dark-first frosted-glass UI with live Multi-WAN throughput sparklines, QManager-style <strong>LTE / 4G-5G ModemManager card</strong> (RSRP/RSRQ/SINR/RSSI RF tiles, SIM/carrier/ICCID/IMEI, 1-click Reconnect LTE), hardware thermal sensors (<code>hwmon</code> / <code>coretemp</code> / Wi-Fi), CPU &amp; process breakdown, memory monitor with 1-click <strong>Release RAM</strong>, Conntrack, and OverlayFS usage.
+      <h4>📊 Hardware Telemetry &amp; Zero-Flash Dark UI</h4>
+      Pre-paint Dark Mode default (with Light / Dark / Auto switching), live WAN throughput charts, CPU/temperature sparklines, memory breakdown with 1-click <strong>Release RAM</strong>, Conntrack utilization, and 4-column storage mount cards.
     </td>
     <td width="50%" valign="top">
-      <h4>🔐 OpenWrt Session Authentication</h4>
-      Protected login screen backed by OpenWrt system credentials (<code>root</code> LuCI or <code>admin</code> SSH via <code>nixio.crypt</code>), <code>HttpOnly</code> session cookies, brute-force rate limiting, and strict <code>401</code> API protection.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h4>🌐 Multi-WAN (<code>mwan3</code>), ISP Health &amp; Router Speedtest</h4>
-      Live Multi-WAN failover status across all uplinks (<code>GE1</code>/<code>GE2</code>/<code>Wi-Fi</code>/<code>LTE</code>) with policy share &amp; track-target health, multi-target ICMP probes, WAN event history, and on-demand router-side <strong>WAN Speedtest</strong> with gauge &amp; history.
-    </td>
-    <td width="50%" valign="top">
-      <h4>📶 Clients, Static DHCP, MAC ACL &amp; Bandwidth Control</h4>
-      Enriches DHCP/Wi-Fi clients with SSID, band, RSSI, link rate, and uptime — plus <strong>Static DHCP Leases</strong>, <strong>MAC Whitelist/Blacklist</strong>, custom device aliases/icons, and per-client <strong>bandwidth limiting &amp; block policies</strong> via native OpenWrt <code>nftables</code>/<code>tc</code>.
+      <h4>🔐 Native OpenWrt Authentication</h4>
+      Sign in with your standard OpenWrt <code>root</code> account via native <code>ubus</code> <code>session.login</code> (with <code>nixio.crypt</code> fallback), <code>HttpOnly</code> session cookies, brute-force rate limiting, and strict <code>401</code> API protection.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h4>🖥️ Mini Servers Fleet Manager</h4>
-      Monitor LAN Linux or secondary OpenWrt nodes via a zero-dependency telemetry agent (<code>armlogin-agent.py</code> / <code>.uc</code>) or ICMP ping, with guided setup, FLIP drag-and-drop reordering, LAN client picker, and Docker container counts.
+      <h4>🌐 Multi-WAN, Cellular, ISP Health &amp; Speedtest</h4>
+      Live <code>mwan3</code> failover card, QManager-style <code>ModemManager</code> 4G/5G RF card, 24/7 multi-target ICMP latency/jitter/loss monitoring, WAN event log, and on-demand router-side <strong>WAN Speedtest</strong> with animated gauge &amp; history.
     </td>
     <td width="50%" valign="top">
-      <h4>📷 IP Cameras (CCTV) Monitor</h4>
-      Dedicated IP Cameras view &amp; Overview strip featuring ICMP reachability, non-blocking TCP <strong>RTSP port probe (<code>:554</code>)</strong>, snapshot preview, copyable RTSP / <code>ffplay</code> commands, and custom drag-and-drop card ordering.
+      <h4>🛡️ Static DHCP, MAC ACL &amp; Bandwidth Control</h4>
+      Enriches LAN/Wi-Fi clients with SSID, band, RSSI, link rate, and uptime — plus <strong>Static DHCP Leases</strong>, <strong>MAC Whitelist / Blacklist</strong>, device aliases &amp; icons, and per-client <strong>bandwidth limiting &amp; block policies</strong> via native OpenWrt <code>nftables</code> (<code>firewall4</code>) and <code>tc</code>.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h4>🔔 Notifications Center, Templates &amp; Schedules</h4>
-      Cron-driven monitor (<code>/usr/sbin/dashboard-alert-monitor</code>) with 17 customizable <strong>Telegram</strong>, <strong>ntfy</strong>, and <strong>Discord</strong> alert templates, live Notifications view, plus <strong>Scheduled Reboot</strong> and AP-safe <strong>Wi-Fi / LED Night Schedules</strong>.
+      <h4>🔔 Notifications Center &amp; Cron Schedules</h4>
+      Dedicated Notifications view with live alert history and 17 customizable <strong>Telegram</strong>, <strong>ntfy</strong>, and <strong>Discord</strong> message templates, plus <strong>Scheduled Reboot</strong> and AP-safe <strong>Wi-Fi / LED Night Schedules</strong> (never drops STA Wi-Fi uplinks).
     </td>
     <td width="50%" valign="top">
-      <h4>⚡ UX, Search, Controls, OTA &amp; PWA</h4>
-      Instant <code>Cmd/Ctrl + K</code> global search, 1-click JSON config backup/restore, confirmed <strong>Reconnect WAN/LTE</strong> &amp; <strong>Reboot Router</strong> controls, <strong>GitHub OTA updater</strong> (<code>wenasong/openwrt-dashboard</code>), pre-compressed <code>.gz</code> assets, and fullscreen <strong>PWA</strong> mobile install.
+      <h4>🖥️ Mini Servers, IP Cameras, Backup &amp; OTA</h4>
+      Hardware-agnostic fleet monitoring for any Linux mini server, SBC, or secondary OpenWrt node (<code>:9109</code> agent or ICMP), RTSP/ONVIF <strong>IP Cameras</strong> monitor with <code>:554</code> port probe, 1-click JSON backup/restore, <code>Cmd/Ctrl+K</code> global search, and built-in <strong>GitHub OTA Updater</strong>.
     </td>
   </tr>
 </table>
@@ -160,121 +123,49 @@ Install directly to your iOS or Android home screen as a fullscreen **Progressiv
 ```mermaid
 flowchart LR
   subgraph Client["Desktop Browser / Mobile PWA"]
-    UI["React 19 + Tailwind v4 SPA<br/>Light & Dark Glass UI"]
+    UI["React 19 + Tailwind v4 SPA<br/>Dark-First Frosted Glass UI"]
   end
 
-  subgraph Router["Ruijie RG-MA3036 (IPQ5018 · OpenWrt 15.05.1)"]
-    UHTTPD["uhttpd (:8088)<br/>Serves /www/dashboard (.gz)"]
+  subgraph Router["OpenWrt Router (23.05 / 24.10 / SNAPSHOT)"]
+    UHTTPD["uhttpd (:80 / :443)<br/>Serves /www/dashboard (.gz)"]
     API["Lua CGI Backend<br/>/www/cgi-bin/dashboard-api"]
-    CRON["24/7 Cron Monitor (*/5 min)<br/>/usr/sbin/dashboard-alert-monitor"]
-    SYS["OpenWrt ubus · /proc · /sys/thermal<br/>/etc/.laninfos.json · /etc/dashboard/*.json"]
+    HELPERS["Helper Daemons &amp; Cron<br/>alert-monitor · client-control<br/>schedule-runner · speedtest · updater"]
+    SYS["OpenWrt ubus · /proc · /sys/class/hwmon<br/>mwan3 · mmcli · nftables · /etc/dashboard/*.json"]
   end
 
-  subgraph LAN["Local Network & Webhooks"]
-    SRV["Mini Servers<br/>Telemetry Agent (:9109)"]
-    CAM["IP Cameras<br/>ICMP + RTSP TCP (:554)"]
-    ISP["ISP Targets<br/>1.1.1.1 · 8.8.8.8 · WAN GW"]
-    HOOK["Telegram / ntfy / Discord<br/>Trigger & Recovery Alerts"]
+  subgraph Network["LAN Fleet &amp; External Probes"]
+    SRV["Linux / OpenWrt Mini Servers<br/>Telemetry Agent (:9109)"]
+    CAM["IP Cameras (CCTV)<br/>ICMP + RTSP TCP (:554)"]
+    ISP["ISP Targets &amp; Speedtest<br/>1.1.1.1 · 8.8.8.8 · WAN GW"]
+    HOOK["Telegram / ntfy / Discord<br/>Alert &amp; Recovery Webhooks"]
   end
 
-  UI <-->|HTTPS/HTTP + Session Cookie| UHTTPD
+  UI <-->|HTTP/HTTPS + HttpOnly Cookie| UHTTPD
   UHTTPD --> API
   API <--> SYS
+  API --> HELPERS
   API --> SRV
   API --> CAM
   API --> ISP
-  CRON <--> SYS
-  CRON --> ISP
-  CRON --> SRV
-  CRON --> CAM
-  CRON -->|Webhook POST| HOOK
+  HELPERS <--> SYS
+  HELPERS -->|Webhook POST| HOOK
 ```
 
-### Target Hardware & Footprint
-
-| Spec | Modern OpenWrt (Tested) | Legacy Ruijie RG-MA3036 |
-| :--- | :--- | :--- |
-| **Target Router** | VeloCloud Edge 510-LTE (`Intel Atom C2358`, 4 GB RAM, MT7925E Wi-Fi 7, EM7430 LTE) | Ruijie RG-MA3036 (`Qualcomm IPQ5018`, 185 MB RAM) |
-| **Firmware** | OpenWrt `24.10` / `SNAPSHOT` (`x86/64`, Linux `6.18.68`, `apk`) | OpenWrt Chaos Calmer `15.05.1` (`ipq/ipq50xx`, Kernel `4.4.60`) |
-| **Router Runtime** | `/usr/bin/lua`, `lua-cjson`, `libubus-lua`, `luci-lib-nixio`, `uhttpd` | Stock `/usr/bin/lua`, `cjson`, `ubus`, `nixio`, `uhttpd` |
-| **LuCI Integration** | Modern JS LuCI (`menu.d` + `view/status/dashboard.js`) | Legacy Lua LuCI (`controller/admin/dashboard.lua`) |
-| **Storage / NAND** | `~760 KB` on `/overlay`; all polling caches in `/tmp` (`tmpfs`) | `~760 KB` on `/overlay` |
-| **Ports** | `:80` / `:443` (standard OpenWrt `uhttpd`) | `:8088` (LAN-only via `rg_firewall`) |
-
-## 📐 Architecture Decision Records (ADRs)
-
-Key design trade-offs and constraints are recorded under `docs/decisions/` (see also [CHANGELOG.md](CHANGELOG.md)):
-
-- [ADR-001: Extend Lua CGI Backend for OpenWrt SNAPSHOT and x86 Hardware Portability](docs/decisions/ADR-001-openwrt-snapshot-backend-portability.md)
-- [ADR-002: Serve on Standard Port 80 and Add Modern JS LuCI Integration](docs/decisions/ADR-002-modern-luci-integration-and-port80.md)
-- [ADR-003: Multi-WAN Active Uplink Resolution and Flash-Friendly Caching](docs/decisions/ADR-003-multiwan-telemetry-and-nand-wear.md)
+### Design & Security Highlights
+- **Zero Steady-State Flash Wear** — All polling caches (`cellular`, `isp`, `speedtest`, `sessions`, `rates`) live in `/tmp` (`tmpfs`), preserving eMMC/NAND/flash longevity.
+- **Canonical Origin Links** — `src/services/routerLinks.ts` rebases all LuCI and Quick Services links to the active browser origin (LAN, WAN, or VPN) so switching subnets never breaks navigation or Reset Defaults.
+- **Safe Mutating Controls** — Critical actions (`Reconnect WAN`, `Reconnect LTE`, `Reboot Router`, port/interface power toggles, OTA upgrade) require authentication and UI confirmation, with admin self-lockout protection on DHCP ACL & client blocking.
 
 ---
 
-## 🛠️ Preparation on Ruijie RG-MA3036
+## 🚀 Quick Install
 
-By default, Ruijie RG-MA3036 disables SSH and blocks LuCI port `8088` via `/etc/init.d/dev_port_config.sh` and `/etc/config/rg_firewall`. Perform these steps once to enable LuCI and permanently open port `8088` **on LAN only**.
+### Prerequisites
+- **Router**: OpenWrt `23.05`, `24.10`, or `SNAPSHOT` with SSH access (`root`) and `uhttpd`.
+- **Build Machine**: Node.js `18+`, `npm`, and OpenSSH (`ssh` / `scp`).
+- **Router Packages**: Both deploy scripts automatically install missing Lua runtime packages (`lua`, `lua-cjson`, `libubus-lua`, `luci-lib-nixio`) via `apk` or `opkg`, register all installed files in `/etc/sysupgrade.conf` to survive `sysupgrade`, and restart `rpcd` + `uhttpd`.
 
-> [!NOTE]
-> Replace `<ROUTER_IP>` below with your router's LAN IP address (for example `192.168.1.1` or `192.168.110.1`).
-
-<details open>
-<summary><strong>Step-by-step Router Preparation (Click to expand/collapse)</strong></summary>
-
-### 1. Enable Temporary SSH Access
-Open this URL in your browser (or via `curl`):
-```text
-http://<ROUTER_IP>/__factory_verify_mode__
-```
-
-### 2. Connect to the Router via SSH
-Because Chaos Calmer Dropbear uses legacy RSA host keys, pass `HostKeyAlgorithms=+ssh-rsa`:
-```bash
-ssh admin@<ROUTER_IP> -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa
-```
-Default SSH password: `wifi@cmcc`
-
-### 3. Open Port `8088` Permanently on LAN (Keep WAN Blocked)
-
-> [!IMPORTANT]
-> On Ruijie RG-MA3036, `/etc/config/firewall` sets `wan` input to `ACCEPT` and relies on `rg_firewall` (`dev_no_8088`) to block port `8088`. **Do not delete `dev_no_8088` completely** — restrict it with `! -i br-lan` so LAN can always access port `8088` while WAN remains blocked.
-
-Run these commands inside the router SSH session:
-```sh
-# 1. Backup original script
-cp /etc/init.d/dev_port_config.sh /root/dev_port_config.sh.bak
-
-# 2. Restrict port 8088 REJECT rule to non-LAN interfaces (! -i br-lan)
-sed -i 's|iptables -w -I INPUT -p tcp --dport 8088 -j REJECT --reject-with tcp-reset|iptables -w -I INPUT ! -i br-lan -p tcp --dport 8088 -j REJECT --reject-with tcp-reset|g' /etc/init.d/dev_port_config.sh
-sed -i 's|ip6tables -w -I INPUT -p tcp --dport 8088 -j REJECT --reject-with tcp-reset|ip6tables -w -I INPUT ! -i br-lan -p tcp --dport 8088 -j REJECT --reject-with tcp-reset|g' /etc/init.d/dev_port_config.sh
-
-# 3. Apply immediately to rg_firewall config & live iptables
-sh /sbin/rg_firewall del dev_no_8088
-sh /sbin/rg_firewall del dev_no_8088_ipv6
-sh /sbin/rg_firewall add dev_no_8088 "iptables -w -I INPUT ! -i br-lan -p tcp --dport 8088 -j REJECT --reject-with tcp-reset"
-sh /sbin/rg_firewall add dev_no_8088_ipv6 "ip6tables -w -I INPUT ! -i br-lan -p tcp --dport 8088 -j REJECT --reject-with tcp-reset"
-
-# 4. Persist to flash overlay & verify
-sync
-/etc/init.d/firewall restart
-iptables -L INPUT -n -v --line-numbers
-```
-Verify that line 1 shows `!br-lan` for `REJECT tcp dpt:8088`.
-
-### 4. Verify LuCI Access & Set OpenWrt Password
-Open `http://<ROUTER_IP>:8088/cgi-bin/luci` and sign in (or set your `root` password under **System → Administration**). This same account (`root` or `admin`) is used to sign in to the dashboard.
-
-</details>
-
----
-
-## 🚀 Installation
-
-### Quick Start — Modern OpenWrt 24.10 / SNAPSHOT (Port `80`)
-
-Prerequisites: **Node.js 18+**, `npm`, and OpenSSH (`ssh` / `scp`). Both deploy scripts automatically install `lua`, `lua-cjson`, `libubus-lua`, and `luci-lib-nixio` via `apk` (or `opkg`) if missing, register installed files in `/etc/sysupgrade.conf`, and reload `rpcd` + `uhttpd`.
-
-**Windows PowerShell:**
+### Deploy from Windows PowerShell
 ```powershell
 git clone https://github.com/wenasong/openwrt-dashboard.git
 cd openwrt-dashboard
@@ -282,7 +173,7 @@ npm.cmd install
 powershell -ExecutionPolicy Bypass -File .\deploy\install-openwrt.ps1 -Target "root@<ROUTER_IP>"
 ```
 
-**Linux / macOS / WSL:**
+### Deploy from Linux / macOS / WSL
 ```bash
 git clone https://github.com/wenasong/openwrt-dashboard.git
 cd openwrt-dashboard
@@ -291,119 +182,83 @@ chmod +x deploy/install-openwrt.sh
 ./deploy/install-openwrt.sh root@<ROUTER_IP>
 ```
 
-### Commands
+### Accessing the Dashboard
 
-| Command | Description |
+| Endpoint | URL (Standard Port `80`) |
 | :--- | :--- |
-| `npm run dev` | Start Vite dev server proxying `/cgi-bin/dashboard-api` to `VITE_OPENWRT_URL` (default `http://192.168.1.1`) |
-| `npm run build` | Type-check (`tsc -b`) and build production bundle to `dist/` |
-| `npm run preview` | Preview built `dist/` locally |
-| `.\deploy\install-openwrt.ps1 -Target root@<IP>` | Build, gzip assets, and deploy to modern OpenWrt (Windows) |
-| `./deploy/install-openwrt.sh root@<IP>` | Build, gzip assets, and deploy to modern OpenWrt (Linux/macOS/WSL) |
+| **Standalone Dashboard (PWA)** | `http://<ROUTER_IP>/dashboard/` |
+| **Inside OpenWrt LuCI (`Status → Dashboard`)** | `http://<ROUTER_IP>/cgi-bin/luci/admin/status/dashboard` |
+| **Native LuCI Overview (Unchanged)** | `http://<ROUTER_IP>/cgi-bin/luci/` |
+| **Live JSON API (Auth Required)** | `http://<ROUTER_IP>/cgi-bin/dashboard-api?action=overview` |
 
-<details>
-<summary><strong>Legacy Ruijie RG-MA3036 (OpenWrt 15.05.1 on Port 8088) Install Options</strong></summary>
-
-### Option 1: Quick Install from Pre-built Release (No Node.js Required)
-
-Download `ruijie-rg-ma3036-dashboard-v0.1.0-openwrt.tar.gz` from the [**Latest GitHub Release**](https://github.com/mohikhwan/ruijie-rg-ma3036-dashboard/releases/latest), then upload and extract it directly onto the router:
-
-```bash
-# 1. Upload pre-built bundle to router
-scp -O -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa \
-  ruijie-rg-ma3036-dashboard-v0.1.0-openwrt.tar.gz admin@<ROUTER_IP>:/tmp/
-
-# 2. Extract and reload uhttpd
-ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa admin@<ROUTER_IP> '
-  rm -rf /www/dashboard/assets /www/dashboard/index.html &&
-  tar -xzf /tmp/ruijie-rg-ma3036-dashboard-v0.1.0-openwrt.tar.gz -C / &&
-  rm -f /tmp/ruijie-rg-ma3036-dashboard-v0.1.0-openwrt.tar.gz &&
-  [ -f /etc/dashboard/servers.json ] || cp /etc/dashboard/servers.json.example /etc/dashboard/servers.json &&
-  chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /etc/dashboard /usr/lib/lua/luci/controller/admin/dashboard.lua /usr/lib/lua/luci/view/dashboard &&
-  rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/ &&
-  /etc/init.d/uhttpd restart &&
-  sync
-'
-```
-
-### Option 2: Build & Deploy from Source (macOS / Linux)
-
-Prerequisites: **Node.js 18+ (LTS)**, `npm`, and **OpenSSH Client** (`ssh` & `scp`).
-
-```bash
-git clone https://github.com/mohikhwan/ruijie-rg-ma3036-dashboard.git
-cd ruijie-rg-ma3036-dashboard
-npm install
-chmod +x deploy/install-ruijie.sh
-./deploy/install-ruijie.sh admin@<ROUTER_IP>
-```
-
-### Option 3: Build & Deploy from Source (Windows PowerShell)
-
-Windows 10/11 includes OpenSSH by default. If `ssh` is unavailable, enable it via **Settings → Apps → Optional features → OpenSSH Client**.
-
-```powershell
-git clone https://github.com/mohikhwan/ruijie-rg-ma3036-dashboard.git
-cd ruijie-rg-ma3036-dashboard
-npm install
-powershell -ExecutionPolicy Bypass -File .\deploy\install-ruijie.ps1 -Target "admin@<ROUTER_IP>"
-```
-
-> [!TIP]
-> You can also run `./deploy/install-ruijie.sh admin@<ROUTER_IP>` directly inside **Git Bash** or **WSL**. Both scripts already pass `-O` (legacy SCP) and `+ssh-rsa` for Chaos Calmer Dropbear compatibility.
-
-</details>
+Sign in using your OpenWrt **`root`** credentials (empty password is supported on fresh OpenWrt installs before `passwd` is configured).
 
 ---
 
-## 🔗 Accessing the Dashboard
+## 🧪 Reference Tested Hardware
 
-| Endpoint | Modern OpenWrt (Port `80`) | Legacy Ruijie (Port `8088`) |
-| :--- | :--- | :--- |
-| **Standalone Dashboard (PWA)** | `http://<ROUTER_IP>/dashboard/` | `http://<ROUTER_IP>:8088/dashboard/` |
-| **OpenWrt LuCI (`Status → Dashboard`)** | `http://<ROUTER_IP>/cgi-bin/luci/admin/status/dashboard` | `http://<ROUTER_IP>:8088/cgi-bin/luci/admin/status/dashboard` |
-| **Live JSON API (Auth Required)** | `http://<ROUTER_IP>/cgi-bin/dashboard-api?action=overview` | `http://<ROUTER_IP>:8088/cgi-bin/dashboard-api?action=overview` |
+The dashboard runs on **any** supported OpenWrt device with no hardware-specific code edits. Below is an example reference configuration used during continuous end-to-end validation (shown in the screenshots above):
 
-Sign in using your OpenWrt **`root`** credentials (or `admin` on Ruijie).
+| Component | Reference Example Configuration |
+| :--- | :--- |
+| **Appliance** | VeloCloud Edge 510-LTE (`x86/64` network appliance) |
+| **CPU** | Intel Atom C2358 @ 1.74 GHz (`2C/2T`, `x86-64`, `AES-NI`, `SSE4.2`, `PCLMUL`, `POPCNT`, `RDRAND`, `VT-x`) |
+| **Firmware** | OpenWrt `SNAPSHOT` (Kernel `6.18.68`, `apk`, `firewall4` / `nftables`) |
+| **Wired Ports** | 4× Intel I354 Gigabit Ethernet (`igb`, `eth0`–`eth3` mapped to `GE1`–`GE4`) |
+| **Wireless** | MediaTek MT7925 Wi-Fi 7 (`mt7925e`, concurrent AP + STA uplink) |
+| **Cellular** | Sierra Wireless EM7430 LTE (`ModemManager` / `mmcli` on `wan4`) |
+| **Multi-WAN** | `mwan3` failover across `wan` (`GE1`), `wanb` (`GE2`), `wan3` (`Wi-Fi`), and `wan4` (`LTE`) |
 
 ---
 
 ## 🤖 Mini Server Telemetry Agent
 
-Stream real-time CPU, RAM, SoC Temperature, Disk, Uptime, and Docker container counts from your LAN mini servers (Armbian, Debian, Ubuntu, or secondary OpenWrt STBs) on port `9109`:
+Monitor any LAN Linux mini server, x86 NUC, ARM64 SBC (Raspberry Pi, Orange Pi, etc.), or secondary OpenWrt node alongside your router. The lightweight agent exposes CPU, RAM, temperature, disk, uptime, and Docker container counts on port `9109`:
 
-- **Armbian / Debian / Ubuntu (`systemd` + `python3`):**
+- **Linux Host / SBC (Debian / Ubuntu — `systemd` + `python3`):**
   ```bash
-  curl -fsSL http://<ROUTER_IP>:8088/dashboard/agent/install-agent.sh | sudo sh -s -- <ROUTER_IP>:8088
+  curl -fsSL http://<ROUTER_IP>/dashboard/agent/install-agent.sh | sudo sh -s -- <ROUTER_IP>
   ```
-- **OpenWrt STB (`procd` + `python3` or native `ucode` + `uhttpd`):**
+- **Secondary OpenWrt Node (`procd` + `python3` or native `ucode`):**
   ```sh
-  curl -fsSL http://<ROUTER_IP>:8088/dashboard/agent/install-agent.sh | sh -s -- <ROUTER_IP>:8088
+  curl -fsSL http://<ROUTER_IP>/dashboard/agent/install-agent.sh | sh -s -- <ROUTER_IP>
   ```
 
-Verify locally on the node: `curl http://127.0.0.1:9109/metrics`
+Verify locally on the node:
+```bash
+curl -s http://127.0.0.1:9109/metrics
+```
+Prefer an agentless setup? Each mini server can also be monitored via **SSH Key** or **ICMP Ping Only**.
 
 ---
 
-## 💻 Local Development & Contributing
+## 💻 Local Development & Documentation
 
-<details>
-<summary><strong>Local Vite Dev Server &amp; Conventional Commits Setup</strong></summary>
+### npm Scripts
 
-### Local Development
-Point the Vite dev proxy to your router:
+| Command | Description |
+| :--- | :--- |
+| `npm run dev` | Start Vite dev server proxying `/cgi-bin/dashboard-api` to `VITE_OPENWRT_URL` (default `http://192.168.1.1`) |
+| `npm run build` | Type-check (`tsc -b`), emit `dist/version.json`, and build production assets to `dist/` |
+| `npm run preview` | Preview built `dist/` locally |
+
+Point the local dev proxy to any router on your LAN:
 ```bash
-VITE_OPENWRT_URL=http://<ROUTER_IP>:8088 npm run dev
+VITE_OPENWRT_URL=http://<ROUTER_IP> npm run dev
 ```
 
-### Commit Message Convention
-This repository enforces **[Conventional Commits v1.0.0](https://www.conventionalcommits.org/)** via `.githooks/commit-msg` and `.gitmessage`. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and local hook setup.
+### Architecture Decision Records & Changelog
+- [CHANGELOG.md](CHANGELOG.md) — Release notes and feature history.
+- [ADR-001: OpenWrt SNAPSHOT & Multi-Architecture Backend Portability](docs/decisions/ADR-001-openwrt-snapshot-backend-portability.md)
+- [ADR-002: Standard Port 80 & Modern JS LuCI Integration](docs/decisions/ADR-002-modern-luci-integration-and-port80.md)
+- [ADR-003: Multi-WAN Active Uplink Resolution & Flash-Friendly Caching](docs/decisions/ADR-003-multiwan-telemetry-and-nand-wear.md)
 
-</details>
+### Contributing
+This repository uses **[Conventional Commits v1.0.0](https://www.conventionalcommits.org/)**. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and local hook setup.
 
 ---
 
 <div align="center">
-  <sub>Built for homelab &amp; OpenWrt enthusiasts running <strong>Ruijie RG-MA3036</strong>.<br />
-  <em>Ruijie is a registered trademark of Ruijie Networks Co., Ltd. OpenWrt is a trademark of Software in the Public Interest, Inc. This project is an independent community dashboard.</em></sub>
+  <sub>An independent community web dashboard for <strong>OpenWrt</strong>.<br />
+  <em>OpenWrt is a trademark of Software in the Public Interest, Inc.</em></sub>
 </div>
