@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.1.0] - 2026-12-29
 
 ### Added
+- Real CPU model, `xC/xT` physical-core/thread topology (`cpuPhysicalCores`, `cpuThreads`), live clock (`cpuFreqMhz`), and curated hardware instruction-set badges (`cpuFeatures`, e.g., `x86-64`, `AES-NI`, `SSE4.2`, `PCLMUL`, `POPCNT`, `RDRAND`, `VT-x`) in `dashboard-api` (`read_cpu_details`) and `OverviewView.tsx`.
 - Selectively merged upstream `v0.2.0` features adapted for OpenWrt `24.10`/SNAPSHOT (`x86/64`, `nftables`, Multi-WAN):
   - **Static DHCP Leases, MAC ACL & Device Aliases**: bind/unbind static leases, DHCP whitelist/blacklist modes, and custom device aliases/icons/notes in `NetworkView` & `dashboard-api`.
   - **Per-Client Bandwidth Limiting & Access Control**: native OpenWrt SNAPSHOT `nftables` (`inet dash_client_ctrl`) + `tc-htb` + legacy `iptables` fallback via `openwrt/usr/sbin/dashboard-client-control`, init service, and firewall reload hook, plus switch port / interface toggles.

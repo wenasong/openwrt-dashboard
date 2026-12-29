@@ -115,6 +115,33 @@ function formatPortSpeed(port: SwitchPortInfo): string {
   return `${port.speedMbps} Mbps`
 }
 
+const ISA_TOOLTIPS: Record<string, string> = {
+  'x86-64': 'x86-64: 64-bit long mode architecture',
+  'AES-NI': 'AES-NI: Hardware AES crypto acceleration (VPN / TLS)',
+  AES: 'AES: Hardware AES crypto acceleration (VPN / TLS)',
+  'AVX-512': 'AVX-512: 512-bit SIMD vector instructions',
+  AVX2: 'AVX2: 256-bit SIMD integer & floating-point extensions',
+  AVX: 'AVX: Advanced Vector Extensions SIMD',
+  FMA: 'FMA: Fused Multiply-Add instructions',
+  'SSE4.2': 'SSE4.2: SIMD vector & hardware CRC32C instructions',
+  'SSE4.1': 'SSE4.1: Streaming SIMD Extensions 4.1',
+  SSSE3: 'SSSE3: Supplemental Streaming SIMD Extensions 3',
+  PCLMUL: 'PCLMUL: Carry-less multiply (AES-GCM / CRC acceleration)',
+  PMULL: 'PMULL: Polynomial multiply (AES-GCM / CRC acceleration)',
+  'SHA-NI': 'SHA-NI: Hardware SHA-1/SHA-256 acceleration',
+  SHA: 'SHA: Hardware SHA crypto acceleration',
+  BMI2: 'BMI2: Bit Manipulation Instruction Set 2',
+  POPCNT: 'POPCNT: Hardware population count (bit counting)',
+  RDRAND: 'RDRAND: Hardware random number generator',
+  RDSEED: 'RDSEED: Hardware cryptographic entropy seed',
+  'VT-x': 'VT-x: Intel hardware virtualization',
+  'AMD-V': 'AMD-V: AMD hardware virtualization',
+  NEON: 'NEON: ARM Advanced SIMD vector instructions',
+  CRC32: 'CRC32: Hardware CRC32 checksum acceleration',
+  SVE: 'SVE: ARM Scalable Vector Extension',
+  LSE: 'LSE: ARM Large System Extensions (fast atomics)',
+}
+
 export const OverviewView: React.FC<OverviewViewProps> = ({
   snapshot,
   history,
@@ -144,6 +171,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const { isp, system, memory, storage, interfaces, conntrack, servers, cameras = [], clients = [] } = snapshot
   const wan = pickActiveWan(interfaces)
   const rootMount = storage[0]
+  const cpuPhysicalCores = system.cpuPhysicalCores ?? system.cpuCores
+  const cpuThreads = system.cpuThreads ?? system.cpuCores
+  const cpuTopology = `${cpuPhysicalCores}C/${cpuThreads}T`
+  const cpuArchLabel = formatCpuArch(system.cpuArch, system.targetPlatform)
+  const cpuShortModel = system.cpuModel
+    ? system.cpuModel.replace(/\s*@\s*[\d.]+\s*[GM]Hz$/i, '').trim()
+    : ''
+  const cpuFeatures = Array.isArray(system.cpuFeatures) ? system.cpuFeatures : []
 
   const totalClientsCount = clients.length
   const onlineClientsCount = clients.filter((c) => c.active).length
@@ -582,10 +617,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   {system.kernelVersion}
                 </div>
                 <div
-                  className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400"
+                  className="mt-0.5 truncate text-[10.5px] text-slate-500 dark:text-slate-400"
                   title={system.cpuModel || undefined}
                 >
-                  {system.cpuCores}-Core {formatCpuArch(system.cpuArch, system.targetPlatform)}
+                  {cpuShortModel ? `${cpuShortModel} · ${cpuTopology}` : `${cpuArchLabel} · ${cpuTopology}`}
                 </div>
               </div>
 
@@ -632,6 +667,51 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   {onlineClientsCount} online / {totalClientsCount} clients
                 </div>
               </div>
+            </div>
+
+            {/* Processor & Instruction Set Strip */}
+            <div className="glass-inset mt-3 flex flex-col gap-2 rounded-2xl px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+                <Cpu className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                <span
+                  className="truncate font-semibold text-slate-900 dark:text-white"
+                  title={system.cpuModel || undefined}
+                >
+                  {system.cpuModel || `${cpuArchLabel} Processor`}
+                </span>
+                <span className="rounded-md bg-sky-500/12 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-sky-700 ring-1 ring-sky-500/20 dark:text-sky-300">
+                  {cpuTopology}
+                </span>
+                <span className="rounded-md bg-slate-900/[0.05] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-600 dark:bg-white/[0.08] dark:text-slate-300">
+                  {cpuArchLabel}
+                </span>
+                {system.cpuFreqMhz !== undefined && system.cpuFreqMhz > 0 && (
+                  <span className="rounded-md bg-indigo-500/12 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-500/20 dark:text-indigo-300">
+                    {system.cpuFreqMhz} MHz
+                  </span>
+                )}
+              </div>
+
+              {cpuFeatures.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {cpuFeatures.map((feat) => {
+                    const isCryptoHighlight = feat === 'AES-NI' || feat === 'AES'
+                    return (
+                      <span
+                        key={feat}
+                        title={ISA_TOOLTIPS[feat] || `${feat} CPU instruction set`}
+                        className={`rounded-md px-1.5 py-0.5 font-mono-tabular text-[9.5px] font-semibold tracking-tight ${
+                          isCryptoHighlight
+                            ? 'bg-emerald-500/14 text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300'
+                            : 'bg-slate-900/[0.05] text-slate-600 ring-1 ring-slate-900/[0.06] dark:bg-white/[0.07] dark:text-slate-300 dark:ring-white/10'
+                        }`}
+                      >
+                        {feat}
+                      </span>
+                    )
+                  })}
+                </div>
+              )}
             </div>
 
             {/* macOS Style Quick Services Dock */}
@@ -686,7 +766,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     CPU Usage
                   </span>
                   <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
-                    {system.cpuCores} cores
+                    {cpuTopology}
+                    {system.cpuFreqMhz !== undefined && system.cpuFreqMhz > 0
+                      ? ` · ${system.cpuFreqMhz} MHz`
+                      : ''}
                   </span>
                 </div>
                 <div className="mt-2 flex items-baseline justify-between">

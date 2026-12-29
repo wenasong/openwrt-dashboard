@@ -96,6 +96,10 @@ export interface RouterSystemInfo {
   kernelVersion: string
   cpuArch?: string
   cpuModel?: string
+  cpuPhysicalCores?: number
+  cpuThreads?: number
+  cpuFreqMhz?: number
+  cpuFeatures?: string[]
   timezone?: string
   localTime: string
   uptimeSeconds: number

@@ -180,7 +180,7 @@ local function run_cmd(cmd)
 	return trim(out)
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "restored", "trackTargets", "policies", "members", "days", "bands" }
+local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "restored", "trackTargets", "policies", "members", "days", "bands", "cpuFeatures" }
 
 local SCHED = {}
 
@@ -568,23 +568,133 @@ local function read_cpu_percent()
 	return pct
 end
 
-local function read_cpu_cores()
+local function read_cpu_details()
 	local raw = read_file("/proc/cpuinfo") or ""
-	local count = 0
-	for _ in raw:gmatch("\n?processor%s*:") do
-		count = count + 1
-	end
-	return count > 0 and count or 2
-end
+	local threads = 0
+	local core_pairs = {}
+	local phys_count = 0
+	local cur_phys, cur_core = nil, nil
 
-local function read_cpu_model()
-	local raw = read_file("/proc/cpuinfo") or ""
-	local model = raw:match("model name%s*:%s*([^\n]+)")
-		or raw:match("Hardware%s*:%s*([^\n]+)")
-		or raw:match("system type%s*:%s*([^\n]+)")
-	if not model then return "" end
-	model = model:gsub("%(R%)", ""):gsub("%(TM%)", ""):gsub("%s+", " ")
-	return trim(model)
+	local function flush_block()
+		if cur_phys ~= nil and cur_core ~= nil then
+			local k = cur_phys .. ":" .. cur_core
+			if not core_pairs[k] then
+				core_pairs[k] = true
+				phys_count = phys_count + 1
+			end
+		end
+	end
+
+	for line in (raw .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+		if line:match("^processor%s*:") then
+			flush_block()
+			threads = threads + 1
+			cur_phys, cur_core = nil, nil
+		else
+			local pid = line:match("^physical id%s*:%s*(%d+)")
+			if pid then cur_phys = pid end
+			local cid = line:match("^core id%s*:%s*(%d+)")
+			if cid then cur_core = cid end
+		end
+	end
+	flush_block()
+
+	if threads <= 0 then threads = 2 end
+
+	if phys_count <= 0 then
+		local cc = tonumber(raw:match("\ncpu cores%s*:%s*(%d+)") or raw:match("^cpu cores%s*:%s*(%d+)"))
+		if cc and cc > 0 then
+			phys_count = cc
+		else
+			-- Fallback to sysfs topology if /proc/cpuinfo lacks physical/core IDs
+			local sys_pairs = {}
+			local sys_cnt = 0
+			for i = 0, threads - 1 do
+				local pkg = trim(read_file("/sys/devices/system/cpu/cpu" .. i .. "/topology/physical_package_id") or "")
+				local cid = trim(read_file("/sys/devices/system/cpu/cpu" .. i .. "/topology/core_id") or "")
+				if pkg ~= "" and cid ~= "" then
+					local k = pkg .. ":" .. cid
+					if not sys_pairs[k] then
+						sys_pairs[k] = true
+						sys_cnt = sys_cnt + 1
+					end
+				end
+			end
+			phys_count = sys_cnt > 0 and sys_cnt or threads
+		end
+	end
+
+	local model = raw:match("model name%s*:%s*([^\r\n]+)")
+		or raw:match("Hardware%s*:%s*([^\r\n]+)")
+		or raw:match("system type%s*:%s*([^\r\n]+)")
+		or ""
+	if model ~= "" then
+		model = model:gsub("%(R%)", ""):gsub("%(TM%)", ""):gsub("%s+CPU%s+", " "):gsub("%s+", " ")
+		model = trim(model)
+	end
+
+	local freq_mhz = 0
+	local cur_khz = tonumber(trim(read_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") or ""))
+	if cur_khz and cur_khz > 0 then
+		freq_mhz = round_int(cur_khz / 1000.0)
+	else
+		local info_mhz = tonumber(raw:match("cpu MHz%s*:%s*([0-9%.]+)"))
+		if info_mhz and info_mhz > 0 then
+			freq_mhz = round_int(info_mhz)
+		end
+	end
+
+	local features = {}
+	local x86_flags = raw:match("\nflags%s*:%s*([^\r\n]+)") or raw:match("^flags%s*:%s*([^\r\n]+)")
+	local arm_flags = raw:match("\nFeatures%s*:%s*([^\r\n]+)") or raw:match("^Features%s*:%s*([^\r\n]+)")
+
+	if x86_flags and x86_flags ~= "" then
+		local fstr = " " .. string.lower(x86_flags) .. " "
+		local function has(tok)
+			return fstr:find(" " .. tok .. " ", 1, true) ~= nil
+		end
+		if has("lm") then features[#features + 1] = "x86-64" end
+		if has("aes") then features[#features + 1] = "AES-NI" end
+		if has("avx512f") then features[#features + 1] = "AVX-512" end
+		if has("avx2") then features[#features + 1] = "AVX2" end
+		if has("avx") then features[#features + 1] = "AVX" end
+		if has("fma") then features[#features + 1] = "FMA" end
+		if has("sse4_2") then
+			features[#features + 1] = "SSE4.2"
+		elseif has("sse4_1") then
+			features[#features + 1] = "SSE4.1"
+		elseif has("ssse3") then
+			features[#features + 1] = "SSSE3"
+		end
+		if has("pclmulqdq") then features[#features + 1] = "PCLMUL" end
+		if has("sha_ni") then features[#features + 1] = "SHA-NI" end
+		if has("bmi2") then features[#features + 1] = "BMI2" end
+		if has("popcnt") then features[#features + 1] = "POPCNT" end
+		if has("rdrand") then features[#features + 1] = "RDRAND" end
+		if has("rdseed") then features[#features + 1] = "RDSEED" end
+		if has("vmx") then features[#features + 1] = "VT-x" end
+		if has("svm") then features[#features + 1] = "AMD-V" end
+	elseif arm_flags and arm_flags ~= "" then
+		local fstr = " " .. string.lower(arm_flags) .. " "
+		local function has(tok)
+			return fstr:find(" " .. tok .. " ", 1, true) ~= nil
+		end
+		if has("asimd") or has("neon") then features[#features + 1] = "NEON" end
+		if has("aes") then features[#features + 1] = "AES" end
+		if has("pmull") then features[#features + 1] = "PMULL" end
+		if has("sha2") or has("sha1") then features[#features + 1] = "SHA" end
+		if has("crc32") then features[#features + 1] = "CRC32" end
+		if has("sve") then features[#features + 1] = "SVE" end
+		if has("atomics") then features[#features + 1] = "LSE" end
+	end
+
+	return {
+		physicalCores = phys_count,
+		threads = threads,
+		model = model,
+		freqMhz = freq_mhz,
+		features = features,
+	}
 end
 
 local function read_hwmon_zones()
@@ -3165,7 +3275,7 @@ local function handle_overview(q)
 		})))
 	end
 
-	local cpu_cores = read_cpu_cores()
+	local cpu = read_cpu_details()
 	local primary_temp_c, thermal_zones = read_thermals()
 	local model_name = sys_board.model or "OpenWrt Router"
 	local release = sys_board.release or {}
@@ -3193,14 +3303,18 @@ local function handle_overview(q)
 			firmwareVersion = release.description or "OpenWrt",
 			kernelVersion = sys_board.kernel or run_cmd("uname -r"),
 			cpuArch = run_cmd("uname -m"),
-			cpuModel = read_cpu_model(),
+			cpuModel = cpu.model,
+			cpuPhysicalCores = cpu.physicalCores,
+			cpuThreads = cpu.threads,
+			cpuFreqMhz = cpu.freqMhz,
+			cpuFeatures = cpu.features,
 			timezone = run_cmd('date "+%Z (UTC%z)"'):gsub("(%d%d)(%d%d)%)$", "%1:%2)"),
 			localTime = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
 			uptimeSeconds = sys_info.uptime or 0,
 			temperatureC = primary_temp_c,
 			thermalZones = thermal_zones,
 			cpuUsagePercent = read_cpu_percent(),
-			cpuCores = cpu_cores,
+			cpuCores = cpu.threads,
 			loadAverage = load_avg,
 			routerIp = router_ip,
 		},
@@ -3212,7 +3326,7 @@ local function handle_overview(q)
 		staticLeases = static_leases,
 		dhcpAccessControl = dhcp_acl,
 		clientControlStatus = read_json(CFG.CLIENT_CONTROL_STATUS_FILE),
-		processes = read_processes(cpu_cores),
+		processes = read_processes(cpu.threads),
 		logs = read_logs(),
 		conntrack = {
 			active = ct_active,
