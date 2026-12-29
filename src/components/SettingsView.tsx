@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Bell, Check, Copy, Download, RotateCcw, Save, Send, Server, Terminal, Upload, Wifi } from 'lucide-react'
-import type { AlertConfig, DashboardSettings } from '../types/dashboard'
-import { DEFAULT_QUICK_APPS } from '../services/mockData'
+import type { AlertConfig, DashboardSettings, LuciPaths } from '../types/dashboard'
 import { DEFAULT_ALERT_CONFIG, fetchAlertConfig, saveAlertConfig, sendTestAlert } from '../services/api'
+import { buildDefaultQuickApps, getActiveRouterOrigin, getLinkTarget } from '../services/routerLinks'
 
 interface SettingsViewProps {
   settings: DashboardSettings
+  luciPaths?: LuciPaths
   onUpdateSettings: (next: DashboardSettings) => void
   onExportBackup: () => Promise<void>
   onImportBackup: (backup: Record<string, unknown>) => Promise<void>
@@ -15,6 +16,7 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  luciPaths,
   onUpdateSettings,
   onExportBackup,
   onImportBackup,
@@ -31,6 +33,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [savingAlerts, setSavingAlerts] = useState(false)
   const [testingAlert, setTestingAlert] = useState(false)
   const [alertFeedback, setAlertFeedback] = useState<string | null>(null)
+
+  useEffect(() => {
+    setDraft(settings)
+  }, [settings])
 
   useEffect(() => {
     void fetchAlertConfig(settings).then(setAlertCfg)
@@ -67,14 +73,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setTimeout(() => setSavedNotice(false), 1800)
   }
 
-  const currentOrigin =
-    typeof window !== 'undefined' &&
-    window.location.hostname !== 'localhost' &&
-    window.location.hostname !== '127.0.0.1'
-      ? window.location.origin
-      : settings.routerUrl.replace(/\/+$/, '') || 'http://192.168.1.1'
+  const currentOrigin = getActiveRouterOrigin(settings.routerUrl)
   const currentHost = currentOrigin.replace(/^https?:\/\//, '').replace(/:\d+$/, '')
   const deployCmd = `./deploy/install-openwrt.sh root@${currentHost}`
+  const standaloneUrl = `${currentOrigin}/dashboard/`
+  const standaloneTarget = getLinkTarget(standaloneUrl)
+  const luciOverviewUrl = `${currentOrigin}/cgi-bin/luci/admin/status/overview`
+  const luciOverviewTarget = getLinkTarget(luciOverviewUrl)
 
   const copyDeploy = () => {
     navigator.clipboard?.writeText(deployCmd)
@@ -153,7 +158,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setDraft({ ...draft, quickApps: DEFAULT_QUICK_APPS })}
+              onClick={() =>
+                setDraft({ ...draft, quickApps: buildDefaultQuickApps(currentOrigin, luciPaths) })
+              }
               className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-900/5"
             >
               <RotateCcw className="h-3.5 w-3.5" /> Reset Defaults
@@ -162,12 +169,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {draft.quickApps.map((app, idx) => (
-              <div key={app.id} className="glass-inset flex items-center gap-3 rounded-2xl p-3">
-                <div className="w-28 shrink-0">
+              <div key={app.id} className="glass-inset flex flex-col gap-1.5 rounded-2xl p-3">
+                <div className="flex items-baseline justify-between gap-2">
                   <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                     {app.name}
                   </div>
-                  <div className="text-[10.5px] text-slate-400">{app.subtitle}</div>
+                  <div className="truncate text-[10.5px] text-slate-400">{app.subtitle}</div>
                 </div>
                 <input
                   value={app.url}
@@ -350,7 +357,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 placeholder={
                   alertCfg.provider === 'discord'
                     ? 'https://discord.com/api/webhooks/...'
-                    : 'https://ntfy.sh/ruijie-homelab-alerts'
+                    : 'https://ntfy.sh/openwrt-homelab-alerts'
                 }
                 className="font-mono-tabular mt-1.5 w-full rounded-xl border border-slate-200 bg-white/80 px-3 py-2 text-xs outline-none focus:border-sky-400 dark:border-white/10 dark:bg-white/[0.06]"
               />
@@ -530,20 +537,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
-          <div className="glass-inset rounded-2xl p-3.5">
+          <a
+            href={standaloneUrl}
+            target={standaloneTarget}
+            rel={standaloneTarget === '_blank' ? 'noreferrer' : undefined}
+            className="glass-inset block rounded-2xl p-3.5 transition-colors hover:border-sky-400/40"
+          >
             <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
               <Server className="h-3.5 w-3.5 text-sky-500" /> Standalone URL
             </div>
-            <p className="font-mono-tabular mt-1 text-[11px] text-slate-500">
-              {currentOrigin}/dashboard/
+            <p className="font-mono-tabular mt-1 break-all text-[11px] text-sky-600 hover:underline dark:text-sky-400">
+              {standaloneUrl}
             </p>
-          </div>
-          <div className="glass-inset rounded-2xl p-3.5">
+          </a>
+          <a
+            href={luciOverviewUrl}
+            target={luciOverviewTarget}
+            rel={luciOverviewTarget === '_blank' ? 'noreferrer' : undefined}
+            className="glass-inset block rounded-2xl p-3.5 transition-colors hover:border-sky-400/40"
+          >
             <div className="font-semibold text-slate-800 dark:text-slate-100">Inside OpenWrt LuCI</div>
-            <p className="font-mono-tabular mt-1 text-[11px] text-slate-500">
+            <p className="font-mono-tabular mt-1 text-[11px] text-sky-600 hover:underline dark:text-sky-400">
               Status → Dashboard
             </p>
-          </div>
+          </a>
           <div className="glass-inset rounded-2xl p-3.5">
             <div className="font-semibold text-slate-800 dark:text-slate-100">Mini Servers Config</div>
             <p className="font-mono-tabular mt-1 text-[11px] text-slate-500">

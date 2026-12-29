@@ -57,6 +57,9 @@ export interface RouterSystemInfo {
   targetPlatform: string
   firmwareVersion: string
   kernelVersion: string
+  cpuArch?: string
+  cpuModel?: string
+  timezone?: string
   localTime: string
   uptimeSeconds: number
   temperatureC: number

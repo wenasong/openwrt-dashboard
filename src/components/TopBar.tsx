@@ -27,6 +27,7 @@ import type {
   QuickAppLink,
   ThemeMode,
 } from '../types/dashboard'
+import { getLinkTarget, resolveRouterLink } from '../services/routerLinks'
 
 interface TopBarProps {
   section: NavSection
@@ -42,6 +43,7 @@ interface TopBarProps {
   lastUpdated: string
   routerModel?: string
   routerIp?: string
+  routerUrl?: string
   snapshot: DashboardSnapshot
   quickApps: QuickAppLink[]
   onSelectSection: (section: NavSection) => void
@@ -112,6 +114,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   lastUpdated,
   routerModel,
   routerIp,
+  routerUrl,
   snapshot,
   quickApps,
   onSelectSection,
@@ -227,13 +230,16 @@ export const TopBar: React.FC<TopBarProps> = ({
   }
 
   const baseMeta = SECTION_META[section]
+  const activeHost =
+    routerIp ||
+    (routerUrl ? routerUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : '')
   const meta = {
     title: baseMeta.title,
     subtitle:
       section === 'overview' && routerModel
         ? `${routerModel} · Mini Server Fleet`
-        : section === 'settings' && routerIp
-          ? `Configure ${routerIp} API, quick apps, and LuCI installation`
+        : section === 'settings' && activeHost
+          ? `Configure ${activeHost} API, quick apps, and LuCI installation`
           : baseMeta.subtitle,
   }
 
@@ -909,21 +915,25 @@ export const TopBar: React.FC<TopBarProps> = ({
                 Shortcuts
               </div>
               <div className="space-y-1">
-                {searchResults.apps.map((app) => (
-                  <a
-                    key={app.id}
-                    href={app.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={() => setDropdownOpen(false)}
-                    className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs transition-colors hover:bg-sky-500/10"
-                  >
-                    <span className="truncate font-medium text-slate-800 dark:text-slate-100">
-                      {app.name} <span className="text-slate-400">· {app.subtitle}</span>
-                    </span>
-                    <ExternalLink className="h-3 w-3 shrink-0 text-slate-400" />
-                  </a>
-                ))}
+                {searchResults.apps.map((app) => {
+                  const href = resolveRouterLink(app.url, routerUrl, snapshot.luciPaths)
+                  const target = getLinkTarget(href)
+                  return (
+                    <a
+                      key={app.id}
+                      href={href}
+                      target={target}
+                      rel={target === '_blank' ? 'noreferrer' : undefined}
+                      onClick={() => setDropdownOpen(false)}
+                      className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs transition-colors hover:bg-sky-500/10"
+                    >
+                      <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                        {app.name} <span className="text-slate-400">· {app.subtitle}</span>
+                      </span>
+                      <ExternalLink className="h-3 w-3 shrink-0 text-slate-400" />
+                    </a>
+                  )
+                })}
               </div>
             </div>
           )}

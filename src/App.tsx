@@ -527,6 +527,7 @@ export const App: React.FC = () => {
             lastUpdated={new Date(snapshot.fetchedAt).toLocaleTimeString()}
             routerModel={snapshot.system.model}
             routerIp={snapshot.system.routerIp}
+            routerUrl={settings.routerUrl}
             snapshot={snapshot}
             quickApps={settings.quickApps}
             onSelectSection={setSection}
@@ -547,6 +548,7 @@ export const App: React.FC = () => {
               snapshot={snapshot}
               history={history}
               quickApps={settings.quickApps}
+              routerUrl={settings.routerUrl}
               hidePublicIp={settings.hidePublicIp}
               onToggleHideIp={() =>
                 handleUpdateSettings({ ...settings, hidePublicIp: !settings.hidePublicIp })
@@ -646,6 +648,7 @@ export const App: React.FC = () => {
             {section === 'settings' && (
               <SettingsView
                 settings={settings}
+                luciPaths={snapshot.luciPaths}
                 onUpdateSettings={handleUpdateSettings}
                 onExportBackup={handleExportBackup}
                 onImportBackup={handleImportBackup}

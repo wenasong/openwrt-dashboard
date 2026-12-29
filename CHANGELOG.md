@@ -23,6 +23,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Allowed empty-password login submission in `LoginView.tsx` for fresh OpenWrt installs before `passwd` is configured (enforced by `ubus` once set).
 
 ### Fixed
+- Fixed LuCI menu ordering (`order: 90` in `luci-app-dashboard.json`) so `/cgi-bin/luci/` lands on native `Status -> Overview` instead of hijacking the default view with a stacked Dashboard iframe, styled the LuCI embed container (`?embed=1`) with theme-aware CSS variables, and hid duplicate LuCI sidebar shortcuts when embedded.
+- Fixed hardcoded `ARM`, `eMMC`, and `WIB` labels by reporting real CPU architecture (`uname -m`, e.g., `x86_64`), CPU model, and router timezone dynamically across the API and UI.
+- Added canonical router link resolver (`src/services/routerLinks.ts`) so all LuCI and Quick App links follow the active router origin (LAN/WAN/VPN) and remain valid after Reset Defaults.
 - Fixed `404 Not Found` on LuCI shortcuts across OpenWrt SNAPSHOT / 24.10 by dynamically detecting registered LuCI paths (`luciPaths`) in `dashboard-api`:
   - `Routing` resolves to `/cgi-bin/luci/admin/status/routesj` when `ip-tiny` or `ip-full` is installed (falling back to `/cgi-bin/luci/admin/status/routes` otherwise).
   - `System Logs` quick app resolves to `/cgi-bin/luci/admin/status/logs/syslog` (with automatic `localStorage` migration from `/admin/status/syslog`).

@@ -12,37 +12,20 @@ import {
   generateFallbackSnapshot,
   triggerFallbackRamRelease,
 } from './mockData'
+import {
+  buildDefaultQuickApps,
+  getActiveRouterOrigin,
+  isServedFromRouter,
+  resolveRouterLink,
+} from './routerLinks'
 
 const SETTINGS_STORAGE_KEY = 'ruijie_dashboard_settings_v1'
 const SERVERS_STORAGE_KEY = 'ruijie_dashboard_servers_v1'
 const CAMERAS_STORAGE_KEY = 'ruijie_dashboard_cameras_v1'
 
-function getDefaultRouterOrigin(): string {
-  if (typeof window !== 'undefined') {
-    const host = window.location.hostname
-    if (host && host !== 'localhost' && host !== '127.0.0.1') {
-      return window.location.origin
-    }
-  }
-  return DEFAULT_SETTINGS.routerUrl
-}
-
-function getDefaultQuickApps(): DashboardSettings['quickApps'] {
-  const origin = getDefaultRouterOrigin()
-  return DEFAULT_SETTINGS.quickApps.map((app) => {
-    if (app.url.startsWith('http://192.168.1.1:8088')) {
-      return { ...app, url: app.url.replace('http://192.168.1.1:8088', origin) }
-    }
-    if (app.url.startsWith('http://192.168.1.1')) {
-      return { ...app, url: app.url.replace('http://192.168.1.1', origin) }
-    }
-    return app
-  })
-}
-
 export function loadSettings(): DashboardSettings {
-  const defaultOrigin = getDefaultRouterOrigin()
-  const defaultQuickApps = getDefaultQuickApps()
+  const defaultOrigin = getActiveRouterOrigin()
+  const defaultQuickApps = buildDefaultQuickApps(defaultOrigin)
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY)
     if (!raw) {
@@ -53,23 +36,20 @@ export function loadSettings(): DashboardSettings {
       }
     }
     const parsed = JSON.parse(raw) as Partial<DashboardSettings>
+    // When served directly from the router, always follow the active origin so LAN/WAN/VPN switching never breaks links
+    const effectiveOrigin = isServedFromRouter()
+      ? defaultOrigin
+      : parsed.routerUrl || defaultOrigin
     const migratedQuickApps = parsed.quickApps?.length
-      ? parsed.quickApps.map((app) =>
-          app.url.endsWith('/cgi-bin/luci/admin/status/syslog')
-            ? {
-                ...app,
-                url: app.url.replace(
-                  '/cgi-bin/luci/admin/status/syslog',
-                  '/cgi-bin/luci/admin/status/logs/syslog'
-                ),
-              }
-            : app
-        )
-      : defaultQuickApps
+      ? parsed.quickApps.map((app) => ({
+          ...app,
+          url: resolveRouterLink(app.url, effectiveOrigin),
+        }))
+      : buildDefaultQuickApps(effectiveOrigin)
     return {
       ...DEFAULT_SETTINGS,
-      routerUrl: defaultOrigin,
       ...parsed,
+      routerUrl: effectiveOrigin,
       quickApps: migratedQuickApps,
     }
   } catch {

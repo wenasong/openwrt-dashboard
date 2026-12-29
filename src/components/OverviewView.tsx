@@ -51,11 +51,13 @@ import { DualThroughputChart, Sparkline } from './Charts'
 import { ServerCard } from './ServerCard'
 import { CameraCard } from './CameraCard'
 import { useSortableGrid } from '../hooks/useSortableGrid'
+import { formatCpuArch, getLinkTarget, resolveRouterLink } from '../services/routerLinks'
 
 interface OverviewViewProps {
   snapshot: DashboardSnapshot
   history: TelemetryPoint[]
   quickApps: QuickAppLink[]
+  routerUrl?: string
   hidePublicIp: boolean
   onToggleHideIp: () => void
   onReleaseRam: () => Promise<void>
@@ -110,6 +112,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   snapshot,
   history,
   quickApps,
+  routerUrl,
   hidePublicIp,
   onToggleHideIp,
   onReleaseRam,
@@ -560,8 +563,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 <div className="font-mono-tabular mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
                   {system.kernelVersion}
                 </div>
-                <div className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
-                  {system.cpuCores}-Core ARM
+                <div
+                  className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400"
+                  title={system.cpuModel || undefined}
+                >
+                  {system.cpuCores}-Core {formatCpuArch(system.cpuArch, system.targetPlatform)}
                 </div>
               </div>
 
@@ -583,7 +589,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   {system.localTime}
                 </div>
                 <div className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
-                  WIB (UTC+7)
+                  {system.timezone || 'Router Local Time'}
                 </div>
               </div>
 
@@ -619,12 +625,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
                 {quickApps.map((app) => {
                   const Icon = APP_ICONS[app.icon] || Sparkles
+                  const href = resolveRouterLink(app.url, routerUrl, snapshot.luciPaths)
+                  const target = getLinkTarget(href)
                   return (
                     <a
                       key={app.id}
-                      href={app.url}
-                      target="_blank"
-                      rel="noreferrer"
+                      href={href}
+                      target={target}
+                      rel={target === '_blank' ? 'noreferrer' : undefined}
                       className="group glass-inset flex flex-col items-center rounded-2xl px-1.5 py-2 text-center transition-all hover:-translate-y-0.5 hover:border-sky-400/40 hover:bg-white/80 dark:hover:bg-white/10"
                     >
                       <div

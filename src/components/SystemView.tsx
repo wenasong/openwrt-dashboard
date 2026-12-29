@@ -11,6 +11,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { DashboardSnapshot, SystemLogEntry } from '../types/dashboard'
+import { getActiveRouterOrigin, getLinkTarget } from '../services/routerLinks'
 
 interface SystemViewProps {
   snapshot: DashboardSnapshot
@@ -30,7 +31,9 @@ export const SystemView: React.FC<SystemViewProps> = ({
   const [logFilter, setLogFilter] = useState<'all' | SystemLogEntry['level']>('all')
   const [confirmAction, setConfirmAction] = useState<'wan' | 'reboot' | null>(null)
   const [busyAction, setBusyAction] = useState<'wan' | 'reboot' | null>(null)
-  const baseRouter = routerUrl.replace(/\/+$/, '')
+  const baseRouter = getActiveRouterOrigin(routerUrl)
+  const mountsHref = `${baseRouter}${snapshot.luciPaths?.mounts || '/cgi-bin/luci/admin/system/system'}`
+  const processesHref = `${baseRouter}/cgi-bin/luci/admin/status/processes`
 
   const filteredProcesses = snapshot.processes.filter((proc) => {
     if (!searchQuery.trim()) return true
@@ -158,14 +161,14 @@ export const SystemView: React.FC<SystemViewProps> = ({
                 Router Storage &amp; Partitions
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                eMMC &amp; tmpfs mounts on {snapshot.system.model}
+                Storage &amp; tmpfs mounts on {snapshot.system.model}
               </p>
             </div>
           </div>
           <a
-            href={`${baseRouter}${snapshot.luciPaths?.mounts || '/cgi-bin/luci/admin/system/system'}`}
-            target="_blank"
-            rel="noreferrer"
+            href={mountsHref}
+            target={getLinkTarget(mountsHref)}
+            rel={getLinkTarget(mountsHref) === '_blank' ? 'noreferrer' : undefined}
             className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
           >
             {snapshot.luciPaths?.hasMounts ? 'Mount Points' : 'System Admin'}{' '}
@@ -219,9 +222,9 @@ export const SystemView: React.FC<SystemViewProps> = ({
               </div>
             </div>
             <a
-              href={`${baseRouter}/cgi-bin/luci/admin/status/processes`}
-              target="_blank"
-              rel="noreferrer"
+              href={processesHref}
+              target={getLinkTarget(processesHref)}
+              rel={getLinkTarget(processesHref) === '_blank' ? 'noreferrer' : undefined}
               className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
             >
               All Processes <ExternalLink className="h-3 w-3" />

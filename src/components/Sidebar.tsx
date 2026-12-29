@@ -19,6 +19,11 @@ import {
   X,
 } from 'lucide-react'
 import type { LuciPaths, NavSection } from '../types/dashboard'
+import {
+  getActiveRouterOrigin,
+  getLinkTarget,
+  isEmbeddedInFrame,
+} from '../services/routerLinks'
 
 interface SidebarProps {
   active: NavSection
@@ -75,8 +80,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   username,
   onLogout,
 }) => {
-  const baseRouter = routerUrl.replace(/\/+$/, '')
+  const baseRouter = getActiveRouterOrigin(routerUrl)
   const routerHostOnly = baseRouter.replace(/:\d+$/, '')
+  const embedded = isEmbeddedInFrame()
   const fwTag = firmwareVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0] || 'OpenWrt'
   const isLegacyRuijie = baseRouter.includes(':8088')
   const routesPath =
@@ -250,42 +256,47 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </nav>
 
-        {/* LuCI Direct Shortcuts */}
-        {isCollapsed ? (
-          <div className="mx-2 my-2 border-t border-slate-200/70 dark:border-white/10" />
-        ) : (
-          <div className="mt-5 mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400 dark:text-slate-500">
-            OpenWrt LuCI
-          </div>
+        {/* LuCI Direct Shortcuts (hidden when embedded inside LuCI to avoid duplicate chrome) */}
+        {!embedded && (
+          <>
+            {isCollapsed ? (
+              <div className="mx-2 my-2 border-t border-slate-200/70 dark:border-white/10" />
+            ) : (
+              <div className="mt-5 mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400 dark:text-slate-500">
+                OpenWrt LuCI
+              </div>
+            )}
+            <div className={isCollapsed ? 'space-y-0.5 pb-1' : 'space-y-0.5 pb-1'}>
+              {luciLinks.map((link) => {
+                const Icon = link.icon
+                const target = getLinkTarget(link.href)
+                return (
+                  <a
+                    key={link.label}
+                    href={link.href}
+                    target={target}
+                    rel={target === '_blank' ? 'noreferrer' : undefined}
+                    title={isCollapsed ? `${link.label} (OpenWrt LuCI)` : undefined}
+                    aria-label={link.label}
+                    className={`group flex items-center rounded-xl text-[12.5px] font-medium text-slate-500 transition-colors hover:bg-slate-900/[0.04] hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-slate-200 ${
+                      isCollapsed
+                        ? 'mx-auto h-8 w-8 justify-center p-0'
+                        : 'justify-between px-3 py-1.5'
+                    }`}
+                  >
+                    <span className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-2.5'}`}>
+                      <Icon className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-sky-500" />
+                      {!isCollapsed && <span className="truncate">{link.label}</span>}
+                    </span>
+                    {!isCollapsed && (
+                      <ExternalLink className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-60" />
+                    )}
+                  </a>
+                )
+              })}
+            </div>
+          </>
         )}
-        <div className={isCollapsed ? 'space-y-0.5 pb-1' : 'space-y-0.5 pb-1'}>
-          {luciLinks.map((link) => {
-            const Icon = link.icon
-            return (
-              <a
-                key={link.label}
-                href={link.href}
-                target="_blank"
-                rel="noreferrer"
-                title={isCollapsed ? `${link.label} (OpenWrt LuCI)` : undefined}
-                aria-label={link.label}
-                className={`group flex items-center rounded-xl text-[12.5px] font-medium text-slate-500 transition-colors hover:bg-slate-900/[0.04] hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-slate-200 ${
-                  isCollapsed
-                    ? 'mx-auto h-8 w-8 justify-center p-0'
-                    : 'justify-between px-3 py-1.5'
-                }`}
-              >
-                <span className={`flex items-center ${isCollapsed ? 'justify-center' : 'gap-2.5'}`}>
-                  <Icon className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-sky-500" />
-                  {!isCollapsed && <span className="truncate">{link.label}</span>}
-                </span>
-                {!isCollapsed && (
-                  <ExternalLink className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-60" />
-                )}
-              </a>
-            )
-          })}
-        </div>
       </div>
 
       {/* Footer Status Card */}

@@ -349,6 +349,16 @@ local function read_cpu_cores()
 	return count > 0 and count or 2
 end
 
+local function read_cpu_model()
+	local raw = read_file("/proc/cpuinfo") or ""
+	local model = raw:match("model name%s*:%s*([^\n]+)")
+		or raw:match("Hardware%s*:%s*([^\n]+)")
+		or raw:match("system type%s*:%s*([^\n]+)")
+	if not model then return "" end
+	model = model:gsub("%(R%)", ""):gsub("%(TM%)", ""):gsub("%s+", " ")
+	return trim(model)
+end
+
 local function read_hwmon_zones()
 	local zones = {}
 	local out = run_cmd("for d in /sys/class/hwmon/hwmon*; do [ -d \"$d\" ] || continue; n=$(cat \"$d/name\" 2>/dev/null); for f in \"$d\"/temp*_input; do [ -r \"$f\" ] || continue; lbl=$(cat \"${f%_input}_label\" 2>/dev/null); val=$(cat \"$f\" 2>/dev/null); echo \"$n|$lbl|$val|$f\"; done; done 2>/dev/null")
@@ -1853,6 +1863,9 @@ local payload = {
 		targetPlatform = release.target or "x86/64",
 		firmwareVersion = release.description or "OpenWrt",
 		kernelVersion = sys_board.kernel or run_cmd("uname -r"),
+		cpuArch = run_cmd("uname -m"),
+		cpuModel = read_cpu_model(),
+		timezone = run_cmd('date "+%Z (UTC%z)"'):gsub("(%d%d)(%d%d)%)$", "%1:%2)"),
 		localTime = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
 		uptimeSeconds = sys_info.uptime or 0,
 		temperatureC = read_temp_c(),

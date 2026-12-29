@@ -174,14 +174,14 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
 
     const existing = form.id ? servers.find((s) => s.id === form.id) : undefined
     const nextServer: ArmMiniServer = {
-      id: existing?.id ?? `arm-${Date.now()}`,
+      id: existing?.id ?? `srv-${Date.now()}`,
       name: form.name.trim(),
       hostname: form.hostname.trim() || form.name.toLowerCase().replace(/\s+/g, '-'),
       ip: form.ip.trim(),
-      model: form.model.trim() || 'Amlogic S905X',
-      arch: existing?.arch ?? 'aarch64 · 4C ARM64',
-      os: form.os.trim() || 'Armbian Linux',
-      kernel: existing?.kernel ?? '6.6-ophub',
+      model: form.model.trim() || 'Linux Host',
+      arch: existing?.arch ?? 'x86_64 / ARM64',
+      os: form.os.trim() || 'Linux',
+      kernel: existing?.kernel ?? 'Linux',
       role: form.role.trim() || 'Mini Server',
       status: existing?.status ?? 'online',
       probeMode: form.probeMode,
@@ -931,7 +931,7 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
               </button>
             </div>
             <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              Run this 1-line command on any Armbian / Amlogic mini server to expose real-time CPU,
+              Run this 1-line command on any Linux mini server or SBC to expose real-time CPU,
               RAM, SoC temperature, disk, uptime, and Docker container metrics on port{' '}
               <code className="font-mono-tabular font-semibold">9109</code> for your OpenWrt router
               to poll instantly.
