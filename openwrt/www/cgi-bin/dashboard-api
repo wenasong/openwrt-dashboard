@@ -1996,9 +1996,30 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 		end
 	end
 
+	local fdb_by_mac = {}
+	if type(native) == "table" and type(native.bridgeFdb) == "table" then
+		for fmac, entry in pairs(native.bridgeFdb) do
+			if type(entry) == "table" then
+				fdb_by_mac[normalize_mac_key(fmac)] = entry
+			end
+		end
+	end
+
 	local clients = {}
 	for _, key in ipairs(order) do
-		clients[#clients + 1] = by_mac[key]
+		local c = by_mac[key]
+		if c and c.connectionType ~= "wifi" then
+			local fdb = fdb_by_mac[key]
+			if type(fdb) == "table" then
+				c.connectionType = "lan"
+				local fport = tonumber(fdb.port)
+				if fport then c.port = fport end
+				if type(fdb.label) == "string" and fdb.label ~= "" then
+					c.portLabel = fdb.label
+				end
+			end
+		end
+		clients[#clients + 1] = c
 	end
 	local known = load_known_devices(clients)
 	local device_meta = read_json(CFG.DEVICE_META_FILE)

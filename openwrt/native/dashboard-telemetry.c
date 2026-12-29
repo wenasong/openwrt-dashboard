@@ -2237,6 +2237,159 @@ static void emit_luci_paths_json(Buf *b) {
     free(system_menu);
 }
 
+/* ---------------- 11. Linux Bridge FDB (Zero-Fork /sys/class/net/br-lan/brforward) ---------------- */
+
+typedef struct {
+    int port_id;
+    uint16_t port_no;
+    bool is_wireless;
+    char device[48];
+    char label[48];
+    char _pad[1];
+} BridgeMember;
+
+typedef struct {
+    uint8_t mac_addr[6];
+    uint8_t port_no;
+    uint8_t is_local;
+    uint32_t ageing_timer_value;
+    uint8_t port_hi;
+    uint8_t pad0;
+    uint16_t unused;
+} KernelFdbEntry;
+
+_Static_assert(sizeof(KernelFdbEntry) == 16, "KernelFdbEntry must be 16 bytes");
+
+static bool is_wireless_bridge_dev(const char *dev) {
+    if (!dev || !dev[0]) return true;
+    if (strncmp(dev, "phy", 3) == 0 ||
+        strncmp(dev, "wlan", 4) == 0 ||
+        strncmp(dev, "ath", 3) == 0 ||
+        (strncmp(dev, "ra", 2) == 0 && isdigit((unsigned char)dev[2]))) {
+        return true;
+    }
+    char path[128];
+    snprintf(path, sizeof(path), "/sys/class/net/%s/wireless", dev);
+    if (file_exists_path(path)) return true;
+    snprintf(path, sizeof(path), "/sys/class/net/%s/phy80211", dev);
+    if (file_exists_path(path)) return true;
+    return false;
+}
+
+static void emit_bridge_fdb_json(Buf *b) {
+    BridgeMember members[64];
+    int mcnt = 0;
+
+    DIR *bd = opendir("/sys/class/net/br-lan/brif");
+    if (bd) {
+        struct dirent *de;
+        while ((de = readdir(bd)) != NULL && mcnt < 64) {
+            if (de->d_name[0] == '.') continue;
+            char ppath[160], pbuf[32];
+            snprintf(ppath, sizeof(ppath), "/sys/class/net/br-lan/brif/%s/port_no", de->d_name);
+            if (read_file_buf(ppath, pbuf, sizeof(pbuf)) <= 0) continue;
+
+            char *endp = NULL;
+            long pno = strtol(trim_inplace(pbuf), &endp, 0);
+            if (endp == pbuf || pno <= 0 || pno > 65535) continue;
+
+            BridgeMember *m = &members[mcnt++];
+            memset(m, 0, sizeof(*m));
+            snprintf(m->device, sizeof(m->device), "%s", de->d_name);
+            m->port_no = (uint16_t)pno;
+            m->is_wireless = is_wireless_bridge_dev(de->d_name);
+
+            if (strncmp(de->d_name, "eth", 3) == 0 && isdigit((unsigned char)de->d_name[3])) {
+                uint64_t n = 0;
+                if (parse_u64_str(de->d_name + 3, &n)) {
+                    m->port_id = (int)n + 1;
+                    snprintf(m->label, sizeof(m->label), "GE%d", m->port_id);
+                } else {
+                    m->port_id = (int)pno;
+                    snprintf(m->label, sizeof(m->label), "%s", de->d_name);
+                }
+            } else if (strncmp(de->d_name, "lan", 3) == 0 && isdigit((unsigned char)de->d_name[3])) {
+                uint64_t n = 0;
+                if (parse_u64_str(de->d_name + 3, &n)) {
+                    m->port_id = (int)n;
+                } else {
+                    m->port_id = (int)pno;
+                }
+                snprintf(m->label, sizeof(m->label), "%s", de->d_name);
+            } else {
+                m->port_id = (int)pno;
+                snprintf(m->label, sizeof(m->label), "%s", de->d_name);
+            }
+        }
+        closedir(bd);
+    }
+
+    buf_putc(b, '{');
+    if (mcnt > 0) {
+        int fd = open("/sys/class/net/br-lan/brforward", O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            uint8_t seen_macs[256][6];
+            int emitted = 0;
+            KernelFdbEntry chunk[64];
+
+            while (emitted < 256) {
+                ssize_t r = read(fd, chunk, sizeof(chunk));
+                if (r < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (r < (ssize_t)sizeof(KernelFdbEntry)) break;
+
+                int nrec = (int)(r / (ssize_t)sizeof(KernelFdbEntry));
+                for (int i = 0; i < nrec && emitted < 256; i++) {
+                    const KernelFdbEntry *e = &chunk[i];
+                    if (e->is_local != 0) continue;
+
+                    bool all_zero = true;
+                    for (int k = 0; k < 6; k++) {
+                        if (e->mac_addr[k] != 0) { all_zero = false; break; }
+                    }
+                    if (all_zero) continue;
+
+                    uint16_t pno = (uint16_t)e->port_no | (uint16_t)((uint16_t)e->port_hi << 8);
+                    const BridgeMember *bm = NULL;
+                    for (int j = 0; j < mcnt; j++) {
+                        if (members[j].port_no == pno) { bm = &members[j]; break; }
+                    }
+                    if (!bm || bm->is_wireless) continue;
+
+                    bool dup = false;
+                    for (int s = 0; s < emitted; s++) {
+                        if (memcmp(seen_macs[s], e->mac_addr, 6) == 0) { dup = true; break; }
+                    }
+                    if (dup) continue;
+                    memcpy(seen_macs[emitted], e->mac_addr, 6);
+
+                    char mac_str[18];
+                    snprintf(mac_str, sizeof(mac_str), "%02X:%02X:%02X:%02X:%02X:%02X",
+                             e->mac_addr[0], e->mac_addr[1], e->mac_addr[2],
+                             e->mac_addr[3], e->mac_addr[4], e->mac_addr[5]);
+
+                    if (emitted > 0) buf_putc(b, ',');
+                    buf_put_json_str(b, mac_str);
+                    buf_puts(b, ":{\"device\":");
+                    buf_put_json_str(b, bm->device);
+                    buf_puts(b, ",\"port\":");
+                    buf_put_i64(b, bm->port_id);
+                    buf_puts(b, ",\"label\":");
+                    buf_put_json_str(b, bm->label);
+                    buf_puts(b, ",\"ageSec\":");
+                    buf_put_u64(b, (uint64_t)(e->ageing_timer_value / 100U));
+                    buf_putc(b, '}');
+                    emitted++;
+                }
+            }
+            close(fd);
+        }
+    }
+    buf_putc(b, '}');
+}
+
 /* ---------------- Main ---------------- */
 
 int main(void) {
@@ -2301,6 +2454,9 @@ int main(void) {
 
     buf_puts(&out, ",\"luciPaths\":");
     emit_luci_paths_json(&out);
+
+    buf_puts(&out, ",\"bridgeFdb\":");
+    emit_bridge_fdb_json(&out);
 
     buf_puts(&out, "}\n");
 

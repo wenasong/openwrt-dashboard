@@ -71,6 +71,7 @@ interface OverviewViewProps {
   onReconnectLte?: () => Promise<void>
   reconnectingLte?: boolean
   onOpenNetworkPage: () => void
+  onOpenTopologyPage?: () => void
   onOpenServersPage: (openAdd?: boolean) => void
   onInspectServer: (server: ArmMiniServer) => void
   onEditServer: (server: ArmMiniServer) => void
@@ -157,6 +158,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onReconnectLte,
   reconnectingLte,
   onOpenNetworkPage,
+  onOpenTopologyPage,
   onOpenServersPage,
   onInspectServer,
   onEditServer,
@@ -499,7 +501,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2.5 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+              <div className="flex flex-wrap items-center gap-2 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center gap-1">
                   <span className="flex h-4.5 w-4.5 items-center justify-center rounded-md border border-sky-400/60 bg-sky-500/10">
                     <Rj45PortIcon connected={true} size="sm" />
@@ -512,6 +514,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   </span>
                   Disconnected
                 </span>
+                {onOpenTopologyPage && (
+                  <button
+                    type="button"
+                    onClick={onOpenTopologyPage}
+                    className="inline-flex items-center gap-1 rounded-xl bg-sky-500/12 px-2.5 py-1 text-[11px] font-semibold text-sky-700 ring-1 ring-sky-500/20 transition-colors hover:bg-sky-500/20 dark:text-sky-300"
+                  >
+                    Topology
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                )}
               </div>
             </div>
 

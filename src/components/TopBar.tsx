@@ -79,6 +79,10 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
     title: 'Network & Connected Clients',
     subtitle: 'Multi-WAN / LTE / LAN Bridge interfaces, speedtest, and DHCP access control',
   },
+  topology: {
+    title: 'Network Topology',
+    subtitle: 'Interactive physical port map, Multi-WAN uplinks, L2 switches & wireless mesh',
+  },
   system: {
     title: 'System, Schedules & Updates',
     subtitle: 'Running OpenWrt daemons, storage mounts, schedules, backup, and OTA updates',

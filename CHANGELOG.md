@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.1.0] - 2026-12-29
 
 ### Added
+- **Interactive Physical Network Topology View (`TopologyView.tsx` + `topologyLayout.ts`) & FTLC Bridge FDB Mapping**:
+  - Zero-fork Linux Bridge FDB parser (`bridgeFdb` from `/sys/class/net/br-lan/brforward`) added to `openwrt/native/dashboard-telemetry.c` (`150 KB` static ELF, `0` AVX/FMA/BMI2, `~11.5 ms`) and wired into `dashboard-api` `read_clients()` (`client.port`, `client.portLabel`), with pure-Lua fallback on non-`x86_64` routers.
+  - Lazy-loaded interactive SVG Bézier topology canvas (`Topology` sidebar nav + `Topology →` shortcut in Overview Interface Details) with drag-pan, wheel/pinch zoom, LR ↔ TB rotation, cluster expand/collapse, filters (`All`, `Online`, `Infra Only`, `Untrusted`), Multi-WAN `mwan3` uplinks (Tier 1 Balance, emerald Hot-Standby, LTE signal/RSRP), dynamic physical LAN ports, auto-inferred unmanaged L2 switch nodes, Wi-Fi band grouping, and dark-first glass Node Inspector.
 - **Reproducible OpenWrt SNAPSHOT (`r39880-7ae9c34e66`, `6.18.68`) USB Image Builder & Prebuilt Images (`firmware-builder/`)**:
   - `firmware-builder/build-images.sh`, common/board overlays, and prebuilt `<30 MB` bootable USB images under `firmware-builder/images/` with `SHA256SUMS` for **VeloCloud Edge 510** (BIOS MBR, `ttyS1`, PIC `0x24` WDT disable, `PCA9539 0x74` M.2 LTE power-on, `i2c-ismt.ko`) and **VeloCloud Edge 680 / VEP1485** (UEFI GPT, `ttyS0`, `i2c-ismt` WDT `0x22` + CPLD `0x31` WDT disable & SFP+ TX enable, `igb`/`ixgbe`/`sfp`/`mmc`/`sdhci`/`ahci`).
   - Both images pre-bundle all 5 FTLC `0.5.4` Atom-safe C23 binaries (`0` AVX/FMA/BMI2), `mwan3` `smart_balance`, `chrony` Stratum-1-ready NTP, flash/eMMC wear saver (`99-flash-saver.conf`, `noatime,nodiratime,commit=300`, `ro /boot`, RAM `logd`, weekly `fstrim`), and `/usr/sbin/edge-install-emmc` 1-command live-USB-to-eMMC/SSD installer.

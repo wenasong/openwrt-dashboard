@@ -73,6 +73,9 @@ const CamerasView = lazy(() =>
 const NetworkView = lazy(() =>
   import('./components/NetworkView').then((m) => ({ default: m.NetworkView }))
 )
+const TopologyView = lazy(() =>
+  import('./components/TopologyView').then((m) => ({ default: m.TopologyView }))
+)
 const SystemView = lazy(() =>
   import('./components/SystemView').then((m) => ({ default: m.SystemView }))
 )
@@ -928,6 +931,7 @@ export const App: React.FC = () => {
               onReconnectLte={handleReconnectLte}
               reconnectingLte={reconnectingLte}
               onOpenNetworkPage={() => setSection('network')}
+              onOpenTopologyPage={() => setSection('topology')}
               onOpenServersPage={(openAdd) => {
                 if (openAdd) setOpenAddServerRequest(true)
                 setSection('servers')
@@ -1026,6 +1030,26 @@ export const App: React.FC = () => {
                 onToggleInterface={handleToggleInterface}
                 onSetClientLimit={handleSetClientLimit}
                 onSetClientBlock={handleSetClientBlock}
+              />
+            )}
+
+            {section === 'topology' && (
+              <TopologyView
+                snapshot={snapshot}
+                routerUrl={effectiveRouterUrl}
+                searchQuery={searchQuery}
+                onSelectSection={setSection}
+                onInspectServer={(srv) => {
+                  setSelectedServer(srv)
+                  setSection('servers')
+                }}
+                onInspectCamera={(cam) => {
+                  setSelectedCamera(cam)
+                  setSection('cameras')
+                }}
+                onTrustDevice={handleTrustDevice}
+                onUntrustDevice={handleUntrustDevice}
+                onNotify={showToast}
               />
             )}
 

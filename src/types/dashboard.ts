@@ -3,6 +3,7 @@ export type NavSection =
   | 'servers'
   | 'cameras'
   | 'network'
+  | 'topology'
   | 'system'
   | 'notifications'
   | 'settings'
@@ -240,6 +241,7 @@ export interface DhcpClient {
   ssid?: string
   rssi?: number
   port?: number
+  portLabel?: string
   linkSpeedMbps?: number
   uptimeSeconds?: number
   inactiveSeconds?: number

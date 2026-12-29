@@ -210,6 +210,25 @@
   animation: pulse-dot 2.2s ease-in-out infinite;
 }
 
+@keyframes topology-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.topology-edge-flow {
+  stroke-dasharray: 6 6;
+  animation: topology-flow 1.35s linear infinite;
+}
+
+.topology-edge-flow-slow {
+  stroke-dasharray: 5 7;
+  animation: topology-flow 2.4s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -220,7 +239,9 @@
     scroll-behavior: auto !important;
   }
 
-  .animate-pulse-dot {
+  .animate-pulse-dot,
+  .topology-edge-flow,
+  .topology-edge-flow-slow {
     animation: none !important;
   }
 }
