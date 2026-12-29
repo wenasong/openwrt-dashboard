@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   ArrowDown,
@@ -156,6 +156,9 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+const MIN_SCALE = 0.25
+const MAX_SCALE = 2.5
+
 export const TopologyView: React.FC<TopologyViewProps> = ({
   snapshot,
   routerUrl,
@@ -167,7 +170,6 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
   onUntrustDevice,
   onNotify,
 }) => {
-  const gridPatternId = useId()
   const [orientation, setOrientation] = useState<TopologyOrientation>('LR')
   const [filter, setFilter] = useState<TopologyFilter>('all')
   const [expandedClusters, setExpandedClusters] = useState<Set<string>>(() => new Set())
@@ -191,6 +193,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     vx: number
     vy: number
     moved: boolean
+    captured: boolean
   } | null>(null)
   const pinchOriginRef = useRef<{
     dist: number
@@ -200,6 +203,8 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     vx: number
     vy: number
   } | null>(null)
+  const didInitialFitRef = useRef(false)
+  const suppressClickRef = useRef(false)
   const [isDragging, setIsDragging] = useState(false)
 
   const graph = useMemo(
@@ -213,6 +218,9 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     [snapshot, orientation, filter, expandedClusters, searchQuery]
   )
 
+  const graphSizeRef = useRef({ width: graph.width, height: graph.height })
+  graphSizeRef.current = { width: graph.width, height: graph.height }
+
   const selectedNode = useMemo(
     () => (selectedNodeId ? graph.nodes.find((n) => n.id === selectedNodeId) ?? null : null),
     [graph.nodes, selectedNodeId]
@@ -225,50 +233,171 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     }
   }, [selectedNodeId, selectedNode])
 
+  const clampViewport = useCallback(
+    (next: { x: number; y: number; scale: number }) => {
+      const prev = viewportRef.current
+      if (
+        !Number.isFinite(next.x) ||
+        !Number.isFinite(next.y) ||
+        !Number.isFinite(next.scale)
+      ) {
+        return prev
+      }
+      const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, next.scale))
+      const el = canvasRef.current
+      if (!el) return { x: next.x, y: next.y, scale }
+      const rect = el.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) {
+        return { x: next.x, y: next.y, scale }
+      }
+      const { width: gw, height: gh } = graphSizeRef.current
+      const scaledW = Math.max(1, gw) * scale
+      const scaledH = Math.max(1, gh) * scale
+      const minVisibleX = Math.min(120, rect.width * 0.35)
+      const minVisibleY = Math.min(120, rect.height * 0.35)
+      const minX = minVisibleX - scaledW
+      const maxX = rect.width - minVisibleX
+      const minY = minVisibleY - scaledH
+      const maxY = rect.height - minVisibleY
+      const x = Math.min(maxX, Math.max(minX, next.x))
+      const y = Math.min(maxY, Math.max(minY, next.y))
+      return { x, y, scale }
+    },
+    []
+  )
+
+  const applyViewport = useCallback(
+    (next: { x: number; y: number; scale: number }) => {
+      const clamped = clampViewport(next)
+      viewportRef.current = clamped
+      setViewport(clamped)
+    },
+    [clampViewport]
+  )
+
   const fitToView = useCallback(() => {
     const el = canvasRef.current
     if (!el) return
     const rect = el.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return
 
-    const pad = 28
-    const availW = Math.max(200, rect.width - pad * 2)
-    const availH = Math.max(200, rect.height - pad * 2)
-    const scaleX = availW / Math.max(graph.width, 1)
-    const scaleY = availH / Math.max(graph.height, 1)
-    const nextScale = Math.min(1.06, Math.max(0.36, Math.min(scaleX, scaleY)))
-    const nextX = (rect.width - graph.width * nextScale) / 2
-    const nextY = (rect.height - graph.height * nextScale) / 2
-    setViewport({ x: nextX, y: nextY, scale: nextScale })
-  }, [graph.width, graph.height])
+    const { width: gw, height: gh } = graphSizeRef.current
+    const pad = rect.width < 520 ? 16 : 28
+    const availW = Math.max(180, rect.width - pad * 2)
+    const availH = Math.max(180, rect.height - pad * 2)
+    const scaleX = availW / Math.max(gw, 1)
+    const scaleY = availH / Math.max(gh, 1)
+    const nextScale = Math.min(1.06, Math.max(MIN_SCALE, Math.min(scaleX, scaleY)))
+    const nextX = (rect.width - gw * nextScale) / 2
+    const nextY = (rect.height - gh * nextScale) / 2
+    didInitialFitRef.current = true
+    applyViewport({ x: nextX, y: nextY, scale: nextScale })
+  }, [applyViewport])
 
-  // Auto-fit when orientation, filter, or expanded cluster count changes (or on first mount)
+  // Auto-fit ONLY on mount or explicit layout controls (orientation/filter/clusters), NEVER on 3s telemetry polls
   const layoutSig = `${orientation}:${filter}:${expandedClusters.size}`
   useEffect(() => {
     const id = requestAnimationFrame(() => fitToView())
     return () => cancelAnimationFrame(id)
   }, [layoutSig, fitToView])
 
-  // Mouse-wheel zoom centered at cursor position
+  // Guarded ResizeObserver: ignore 0x0 transitions (mobile URL bar/tab hide), never reset user pan/zoom
+  useEffect(() => {
+    const el = canvasRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      const { width, height } = entry.contentRect
+      if (width <= 0 || height <= 0) return
+      if (!didInitialFitRef.current) {
+        fitToView()
+      } else {
+        setViewport((cur) => {
+          const clamped = clampViewport(cur)
+          if (
+            Math.abs(clamped.x - cur.x) < 0.5 &&
+            Math.abs(clamped.y - cur.y) < 0.5 &&
+            Math.abs(clamped.scale - cur.scale) < 0.0005
+          ) {
+            return cur
+          }
+          viewportRef.current = clamped
+          return clamped
+        })
+      }
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [fitToView, clampViewport])
+
+  // Mouse-wheel zoom centered at cursor + mobile Safari/Chrome pinch gesture guards
   useEffect(() => {
     const el = canvasRef.current
     if (!el) return
     const onWheel = (e: WheelEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('[data-topology-ui="true"]')) return
       e.preventDefault()
       const rect = el.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
       const cx = e.clientX - rect.left
       const cy = e.clientY - rect.top
       const cur = viewportRef.current
       const factor = e.deltaY < 0 ? 1.12 : 0.89
-      const nextScale = Math.min(2.2, Math.max(0.32, cur.scale * factor))
+      const nextScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, cur.scale * factor))
       const ratio = nextScale / cur.scale
       const nextX = cx - (cx - cur.x) * ratio
       const nextY = cy - (cy - cur.y) * ratio
-      setViewport({ x: nextX, y: nextY, scale: nextScale })
+      applyViewport({ x: nextX, y: nextY, scale: nextScale })
+    }
+    const onTouchMove = (e: TouchEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('[data-topology-ui="true"]')) return
+      // Prevent mobile browser page scroll / pull-to-refresh / native pinch zoom while interacting with canvas
+      if (e.cancelable) e.preventDefault()
+    }
+    const onGesture = (e: Event) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('[data-topology-ui="true"]')) return
+      e.preventDefault()
     }
     el.addEventListener('wheel', onWheel, { passive: false })
-    return () => el.removeEventListener('wheel', onWheel)
-  }, [])
+    el.addEventListener('touchmove', onTouchMove, { passive: false })
+    el.addEventListener('gesturestart', onGesture, { passive: false })
+    el.addEventListener('gesturechange', onGesture, { passive: false })
+    const onWindowPointerEnd = (e: PointerEvent) => {
+      if (!pointersRef.current.has(e.pointerId)) return
+      pointersRef.current.delete(e.pointerId)
+      if (pointersRef.current.size === 1) {
+        const [remaining] = Array.from(pointersRef.current.values())
+        pinchOriginRef.current = null
+        dragOriginRef.current = {
+          x: remaining.x,
+          y: remaining.y,
+          vx: viewportRef.current.x,
+          vy: viewportRef.current.y,
+          moved: true,
+          captured: false,
+        }
+        suppressClickRef.current = true
+      } else if (pointersRef.current.size === 0) {
+        pinchOriginRef.current = null
+        dragOriginRef.current = null
+        setIsDragging(false)
+      }
+    }
+    window.addEventListener('pointerup', onWindowPointerEnd)
+    window.addEventListener('pointercancel', onWindowPointerEnd)
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('touchmove', onTouchMove)
+      el.removeEventListener('gesturestart', onGesture)
+      el.removeEventListener('gesturechange', onGesture)
+      window.removeEventListener('pointerup', onWindowPointerEnd)
+      window.removeEventListener('pointercancel', onWindowPointerEnd)
+    }
+  }, [applyViewport])
 
   // Keyboard Escape closes Inspector
   useEffect(() => {
@@ -279,56 +408,69 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const zoomBy = useCallback((factor: number) => {
-    const el = canvasRef.current
-    if (!el) return
-    const rect = el.getBoundingClientRect()
-    const cx = rect.width / 2
-    const cy = rect.height / 2
-    setViewport((cur) => {
-      const nextScale = Math.min(2.2, Math.max(0.32, cur.scale * factor))
+  const zoomBy = useCallback(
+    (factor: number) => {
+      const el = canvasRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
+      const cx = rect.width / 2
+      const cy = rect.height / 2
+      const cur = viewportRef.current
+      const nextScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, cur.scale * factor))
       const ratio = nextScale / cur.scale
-      return {
+      applyViewport({
         x: cx - (cx - cur.x) * ratio,
         y: cy - (cy - cur.y) * ratio,
         scale: nextScale,
-      }
-    })
+      })
+    },
+    [applyViewport]
+  )
+
+  const anchorSinglePointerDrag = useCallback((pt: { x: number; y: number }, alreadyMoved: boolean) => {
+    dragOriginRef.current = {
+      x: pt.x,
+      y: pt.y,
+      vx: viewportRef.current.x,
+      vy: viewportRef.current.y,
+      moved: alreadyMoved,
+      captured: false,
+    }
   }, [])
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Ignore pointer starts inside inspector or buttons
+    // Ignore pointer starts inside inspector or toolbar overlays
     const target = e.target as HTMLElement
     if (target.closest('[data-topology-ui="true"]')) return
+    if (e.pointerType === 'mouse' && e.button !== 0) return
 
-    e.currentTarget.setPointerCapture(e.pointerId)
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
 
     if (pointersRef.current.size === 1) {
-      dragOriginRef.current = {
-        x: e.clientX,
-        y: e.clientY,
-        vx: viewportRef.current.x,
-        vy: viewportRef.current.y,
-        moved: false,
-      }
+      suppressClickRef.current = false
+      anchorSinglePointerDrag({ x: e.clientX, y: e.clientY }, false)
       pinchOriginRef.current = null
-      setIsDragging(true)
     } else if (pointersRef.current.size === 2) {
+      suppressClickRef.current = true
       const pts = Array.from(pointersRef.current.values())
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
       const rect = e.currentTarget.getBoundingClientRect()
       const midX = (pts[0].x + pts[1].x) / 2 - rect.left
       const midY = (pts[0].y + pts[1].y) / 2 - rect.top
-      pinchOriginRef.current = {
-        dist: Math.max(10, dist),
-        scale: viewportRef.current.scale,
-        midX,
-        midY,
-        vx: viewportRef.current.x,
-        vy: viewportRef.current.y,
-      }
+      pinchOriginRef.current =
+        dist >= 4
+          ? {
+              dist,
+              scale: viewportRef.current.scale,
+              midX,
+              midY,
+              vx: viewportRef.current.x,
+              vy: viewportRef.current.y,
+            }
+          : null
       dragOriginRef.current = null
+      setIsDragging(true)
     }
   }
 
@@ -336,49 +478,108 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     if (!pointersRef.current.has(e.pointerId)) return
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
 
-    if (pointersRef.current.size === 2 && pinchOriginRef.current) {
-      const pts = Array.from(pointersRef.current.values())
+    if (pointersRef.current.size >= 2) {
+      const pts = Array.from(pointersRef.current.values()).slice(0, 2)
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+      const rect = e.currentTarget.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0 || dist < 4) return
+
+      const currMidX = (pts[0].x + pts[1].x) / 2 - rect.left
+      const currMidY = (pts[0].y + pts[1].y) / 2 - rect.top
+
+      if (!pinchOriginRef.current || pinchOriginRef.current.dist < 4) {
+        pinchOriginRef.current = {
+          dist,
+          scale: viewportRef.current.scale,
+          midX: currMidX,
+          midY: currMidY,
+          vx: viewportRef.current.x,
+          vy: viewportRef.current.y,
+        }
+        return
+      }
+
       const p = pinchOriginRef.current
-      const nextScale = Math.min(2.2, Math.max(0.32, p.scale * (dist / p.dist)))
+      const rawScale = p.scale * (dist / p.dist)
+      if (!Number.isFinite(rawScale)) return
+      const nextScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, rawScale))
       const ratio = nextScale / p.scale
-      setViewport({
-        x: p.midX - (p.midX - p.vx) * ratio,
-        y: p.midY - (p.midY - p.vy) * ratio,
-        scale: nextScale,
-      })
+      const nextX = currMidX - (p.midX - p.vx) * ratio
+      const nextY = currMidY - (p.midY - p.vy) * ratio
+      applyViewport({ x: nextX, y: nextY, scale: nextScale })
       return
     }
 
-    if (pointersRef.current.size === 1 && dragOriginRef.current) {
+    if (pointersRef.current.size === 1) {
+      if (!dragOriginRef.current) {
+        anchorSinglePointerDrag({ x: e.clientX, y: e.clientY }, true)
+        return
+      }
       const dx = e.clientX - dragOriginRef.current.x
       const dy = e.clientY - dragOriginRef.current.y
-      if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
+      if (!dragOriginRef.current.moved && Math.hypot(dx, dy) > 6) {
         dragOriginRef.current.moved = true
+        suppressClickRef.current = true
+        setIsDragging(true)
+        if (!dragOriginRef.current.captured && e.pointerType === 'mouse') {
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId)
+            dragOriginRef.current.captured = true
+          } catch {
+            // Ignore capture errors on synthetic events
+          }
+        }
       }
-      setViewport((cur) => ({
-        ...cur,
-        x: dragOriginRef.current!.vx + dx,
-        y: dragOriginRef.current!.vy + dy,
-      }))
+      if (dragOriginRef.current.moved) {
+        applyViewport({
+          x: dragOriginRef.current.vx + dx,
+          y: dragOriginRef.current.vy + dy,
+          scale: viewportRef.current.scale,
+        })
+      }
+    }
+  }
+
+  const releasePointer = (e: React.PointerEvent<HTMLDivElement>, allowCanvasDeselect: boolean) => {
+    if (!pointersRef.current.has(e.pointerId)) return
+    const wasMoved = dragOriginRef.current?.moved ?? suppressClickRef.current
+    pointersRef.current.delete(e.pointerId)
+
+    // Transitioning 2 fingers -> 1 finger: smoothly re-anchor remaining finger to prevent pan jumps!
+    if (pointersRef.current.size === 1) {
+      const [remaining] = Array.from(pointersRef.current.values())
+      pinchOriginRef.current = null
+      anchorSinglePointerDrag(remaining, true)
+      suppressClickRef.current = true
+      return
+    }
+
+    if (pointersRef.current.size < 2) {
+      pinchOriginRef.current = null
+    }
+
+    if (pointersRef.current.size === 0) {
+      dragOriginRef.current = null
+      setIsDragging(false)
+      if (allowCanvasDeselect && !wasMoved) {
+        const target = e.target as HTMLElement
+        if (!target.closest('[data-topology-node="true"]') && !target.closest('[data-topology-ui="true"]')) {
+          setSelectedNodeId(null)
+        }
+      }
     }
   }
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const wasMoved = dragOriginRef.current?.moved ?? false
-    pointersRef.current.delete(e.pointerId)
-    if (pointersRef.current.size < 2) {
-      pinchOriginRef.current = null
-    }
-    if (pointersRef.current.size === 0) {
-      dragOriginRef.current = null
-      setIsDragging(false)
-      // Clicking bare canvas closes the inspector
-      const target = e.target as HTMLElement
-      if (!wasMoved && !target.closest('[data-topology-node="true"]') && !target.closest('[data-topology-ui="true"]')) {
-        setSelectedNodeId(null)
-      }
-    }
+    releasePointer(e, true)
+  }
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    releasePointer(e, false)
+  }
+
+  const handleLostPointerCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    releasePointer(e, false)
   }
 
   const toggleCluster = useCallback((clusterId: string) => {
@@ -468,8 +669,8 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
           strokeDasharray={isDashedOffline ? '5 5' : undefined}
           strokeLinecap="round"
         />
-        {/* Animated traffic flow overlay for active links */}
-        {(edge.animated || edge.slowAnimated) && !isDashedOffline && (
+        {/* Animated traffic flow overlay for active links (paused during active touch drag/pinch to prevent mobile GPU tile drops) */}
+        {!isDragging && (edge.animated || edge.slowAnimated) && !isDashedOffline && (
           <path
             d={edge.path}
             fill="none"
@@ -598,7 +799,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
 
     const handleNodeClick = (e: React.MouseEvent) => {
       e.stopPropagation()
-      if (dragOriginRef.current?.moved) return
+      if (suppressClickRef.current || dragOriginRef.current?.moved) return
       if (node.kind === 'client-cluster') {
         toggleCluster(node.id)
       }
@@ -606,32 +807,30 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     }
 
     return (
-      <foreignObject
+      <div
         key={node.id}
-        x={node.x}
-        y={node.y}
-        width={node.width}
-        height={node.height}
-        className="overflow-visible"
-        style={{
-          opacity: isDimmedBySelection || isDimmedBySearch ? 0.34 : 1,
-          transition: 'opacity 180ms ease',
+        data-topology-node="true"
+        role="button"
+        tabIndex={0}
+        onClick={handleNodeClick}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            if (node.kind === 'client-cluster') toggleCluster(node.id)
+            setSelectedNodeId(node.id)
+          }
         }}
+        style={{
+          position: 'absolute',
+          left: node.x,
+          top: node.y,
+          width: node.width,
+          height: node.height,
+          opacity: isDimmedBySelection || isDimmedBySearch ? 0.34 : 1,
+          transition: isDragging ? 'none' : 'opacity 180ms ease, border-color 150ms ease',
+        }}
+        className={`pointer-events-auto group box-border flex cursor-pointer flex-col justify-between rounded-2xl border px-3 py-2 text-left hover:border-sky-400/60 ${cardSurface}`}
       >
-        <div
-          data-topology-node="true"
-          role="button"
-          tabIndex={0}
-          onClick={handleNodeClick}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault()
-              if (node.kind === 'client-cluster') toggleCluster(node.id)
-              setSelectedNodeId(node.id)
-            }
-          }}
-          className={`group box-border flex h-full w-full cursor-pointer flex-col justify-between rounded-2xl border px-3 py-2 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-400/60 ${cardSurface}`}
-        >
           {/* Top Row: Icon + Title/Subtitle + Status Dot */}
           <div className="flex items-start gap-2">
             <div
@@ -700,8 +899,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
               </span>
             )}
           </div>
-        </div>
-      </foreignObject>
+      </div>
     )
   }
 
@@ -1564,6 +1762,10 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     return null
   }
 
+  const dotStep = Math.max(12, Math.min(48, 24 * viewport.scale))
+  const bgPosX = ((viewport.x % dotStep) + dotStep) % dotStep
+  const bgPosY = ((viewport.y % dotStep) + dotStep) % dotStep
+
   return (
     <div className="space-y-4">
       {/* Top Toolbar: Live Summary Pills + Filter + Canvas Controls */}
@@ -1689,52 +1891,55 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
         </div>
       </section>
 
-      {/* Interactive SVG Canvas + Floating Glass Node Inspector */}
-      <section className="glass-panel relative overflow-hidden rounded-3xl">
+      {/* Interactive Canvas (Separated SVG Edges + HTML Nodes — zero foreignObject / backdrop-filter mobile blanking) */}
+      <section className="relative overflow-hidden rounded-3xl border border-slate-200/85 bg-white/85 shadow-sm dark:border-white/10 dark:bg-[#0c1220]/92">
         <div
           ref={canvasRef}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          className={`relative h-[68vh] min-h-[520px] w-full select-none touch-none overflow-hidden ${
+          onPointerCancel={handlePointerCancel}
+          onLostPointerCapture={handleLostPointerCapture}
+          style={{
+            touchAction: 'none',
+            overscrollBehavior: 'contain',
+            backgroundImage: 'radial-gradient(circle, rgba(148, 163, 184, 0.28) 1.15px, transparent 1.15px)',
+            backgroundSize: `${dotStep.toFixed(1)}px ${dotStep.toFixed(1)}px`,
+            backgroundPosition: `${bgPosX.toFixed(1)}px ${bgPosY.toFixed(1)}px`,
+          }}
+          className={`relative h-[68vh] min-h-[480px] w-full select-none touch-none overflow-hidden sm:min-h-[520px] ${
             isDragging ? 'cursor-grabbing' : 'cursor-grab'
           }`}
         >
+          {/* Layer 1: Pure Vector SVG Bézier Edges (no foreignObject, no filters, no SVG pattern) */}
           <svg
-            className="h-full w-full"
+            className="pointer-events-none absolute inset-0 h-full w-full touch-none"
+            style={{ touchAction: 'none' }}
             role="img"
             aria-label="Interactive OpenWrt physical network topology map"
           >
-            <defs>
-              <pattern
-                id={gridPatternId}
-                width="24"
-                height="24"
-                patternUnits="userSpaceOnUse"
-                patternTransform={`translate(${viewport.x % 24} ${viewport.y % 24})`}
-              >
-                <circle
-                  cx="1.5"
-                  cy="1.5"
-                  r="1.15"
-                  className="fill-slate-400/35 dark:fill-slate-500/25"
-                />
-              </pattern>
-            </defs>
-
-            {/* Subtle Dot Grid Background */}
-            <rect width="100%" height="100%" fill={`url(#${gridPatternId})`} />
-
-            {/* Transformed Graph Layer */}
-            <g transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.scale})`}>
-              {/* Bézier Edges */}
-              <g>{graph.edges.map(renderEdge)}</g>
-
-              {/* Interactive Nodes */}
-              <g>{graph.nodes.map(renderNodeCard)}</g>
+            <g
+              data-topology-stage="edges"
+              transform={`translate(${viewport.x.toFixed(2)}, ${viewport.y.toFixed(2)}) scale(${viewport.scale.toFixed(4)})`}
+            >
+              {graph.edges.map(renderEdge)}
             </g>
           </svg>
+
+          {/* Layer 2: Synchronized GPU-Composited HTML Node Layer */}
+          <div
+            data-topology-stage="nodes"
+            className="pointer-events-none absolute top-0 left-0 origin-top-left"
+            style={{
+              width: graph.width,
+              height: graph.height,
+              transform: `translate3d(${viewport.x.toFixed(2)}px, ${viewport.y.toFixed(2)}px, 0) scale(${viewport.scale.toFixed(4)})`,
+              transformOrigin: '0 0',
+              willChange: isDragging ? 'transform' : undefined,
+            }}
+          >
+            {graph.nodes.map(renderNodeCard)}
+          </div>
 
           {/* Bottom-Left Compact Legend Strip */}
           <div
