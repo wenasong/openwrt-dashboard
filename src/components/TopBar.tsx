@@ -6,7 +6,6 @@ import {
   Camera,
   Check,
   ExternalLink,
-  Laptop,
   LogOut,
   Menu,
   Monitor,
@@ -28,6 +27,11 @@ import type {
   ThemeMode,
 } from '../types/dashboard'
 import { getLinkTarget, resolveRouterLink } from '../services/routerLinks'
+import { formatAlertTimestamp } from '../utils/alertCenter'
+import type { NotificationHistoryEntry } from '../utils/alertCenter'
+import { getClientDisplayName, resolveClientIcon } from '../utils/deviceIcons'
+
+const GITHUB_REPO_URL = 'https://github.com/wenasong/openwrt-dashboard'
 
 interface TopBarProps {
   section: NavSection
@@ -51,6 +55,11 @@ interface TopBarProps {
   onInspectCamera: (camera: IpCamera) => void
   onLogout: () => void
   username?: string
+  alertHistory: NotificationHistoryEntry[]
+  unreadAlertsCount: number
+  onMarkAlertRead: (eventKey: string) => void
+  onMarkAllAlertsRead: () => void
+  onOpenNotificationsTab: (tab: 'settings' | 'history') => void
 }
 
 const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
@@ -68,36 +77,20 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
   },
   network: {
     title: 'Network & Connected Clients',
-    subtitle: 'Multi-WAN / LTE / LAN Bridge interfaces and active DHCP leases',
+    subtitle: 'Multi-WAN / LTE / LAN Bridge interfaces, speedtest, and DHCP access control',
   },
   system: {
-    title: 'System Processes & Logs',
-    subtitle: 'Running OpenWrt daemons, storage mounts, and live logread stream',
+    title: 'System, Schedules & Updates',
+    subtitle: 'Running OpenWrt daemons, storage mounts, schedules, backup, and OTA updates',
+  },
+  notifications: {
+    title: 'Notifications & Alerts',
+    subtitle: 'Live alert timeline, Telegram / ntfy / Discord webhooks & custom templates',
   },
   settings: {
     title: 'Connection & Deployment',
-    subtitle: 'Configure router API, quick apps, alerts, and backup',
+    subtitle: 'Configure router API, quick apps, and LuCI installation',
   },
-}
-
-const READ_ALERTS_KEY = 'ruijie_read_alerts_v1'
-
-function loadReadAlertIds(): string[] {
-  try {
-    const raw = localStorage.getItem(READ_ALERTS_KEY)
-    const parsed = raw ? (JSON.parse(raw) as unknown) : []
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-function saveReadAlertIds(ids: string[]): void {
-  try {
-    localStorage.setItem(READ_ALERTS_KEY, JSON.stringify(ids))
-  } catch {
-    // Ignore storage quota errors
-  }
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -122,112 +115,23 @@ export const TopBar: React.FC<TopBarProps> = ({
   onInspectCamera,
   onLogout,
   username,
+  alertHistory,
+  unreadAlertsCount,
+  onMarkAlertRead,
+  onMarkAllAlertsRead,
+  onOpenNotificationsTab,
 }) => {
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [alertsOpen, setAlertsOpen] = useState(false)
   const [themeMenuOpen, setThemeMenuOpen] = useState(false)
-  const [readAlertIds, setReadAlertIds] = useState<string[]>(() => loadReadAlertIds())
   const headerRef = useRef<HTMLElement>(null)
   const desktopSearchRef = useRef<HTMLInputElement>(null)
 
-  const activeAlerts = useMemo(() => {
-    const list: { id: string; title: string; detail: string; severity: 'warn' | 'crit'; target: NavSection }[] = []
-    if (snapshot.system.temperatureC >= 80) {
-      list.push({
-        id: 'router-temp',
-        title: `Router high temp (${snapshot.system.temperatureC}°C)`,
-        detail: snapshot.system.model,
-        severity: 'crit',
-        target: 'overview',
-      })
-    }
-    for (const s of snapshot.servers) {
-      if (s.status === 'offline') {
-        list.push({
-          id: `srv-off-${s.id}`,
-          title: `${s.name} is offline`,
-          detail: s.ip,
-          severity: 'crit',
-          target: 'servers',
-        })
-      } else if (s.tempC >= 75) {
-        list.push({
-          id: `srv-temp-${s.id}`,
-          title: `${s.name} hot (${s.tempC}°C)`,
-          detail: `${s.ip} · Check cooling`,
-          severity: 'warn',
-          target: 'servers',
-        })
-      }
-    }
-    for (const c of snapshot.cameras ?? []) {
-      if (c.status === 'offline') {
-        list.push({
-          id: `cam-off-${c.id}`,
-          title: `${c.name} is offline`,
-          detail: c.ip,
-          severity: 'crit',
-          target: 'cameras',
-        })
-      }
-    }
-    if (snapshot.ispHealth) {
-      if (snapshot.ispHealth.overallStatus === 'down') {
-        list.push({
-          id: 'isp-down',
-          title: 'ISP uplink unreachable (100% loss)',
-          detail: snapshot.isp.provider,
-          severity: 'crit',
-          target: 'network',
-        })
-      } else if (snapshot.ispHealth.packetLossPercent >= 20) {
-        list.push({
-          id: 'isp-loss',
-          title: `ISP packet loss ${snapshot.ispHealth.packetLossPercent}%`,
-          detail: `Avg ${snapshot.ispHealth.avgLatencyMs}ms · Jitter ${snapshot.ispHealth.avgJitterMs}ms`,
-          severity: 'warn',
-          target: 'network',
-        })
-      }
-    }
-    for (const cl of snapshot.clients ?? []) {
-      if (cl.active && cl.trusted === false) {
-        list.push({
-          id: `new-dev-${cl.mac}`,
-          title: `New / untrusted device: ${cl.hostname}`,
-          detail: `${cl.ip} · ${cl.mac}${cl.band ? ` · WiFi ${cl.band}` : ''}`,
-          severity: 'warn',
-          target: 'network',
-        })
-      }
-    }
-    return list
-  }, [snapshot])
-
-  // Drop read state for alerts that have resolved so future recurrences notify again
-  useEffect(() => {
-    const activeIds = new Set(activeAlerts.map((a) => a.id))
-    setReadAlertIds((prev) => {
-      const pruned = prev.filter((id) => activeIds.has(id))
-      if (pruned.length !== prev.length) {
-        saveReadAlertIds(pruned)
-        return pruned
-      }
-      return prev
-    })
-  }, [activeAlerts])
-
-  const unreadAlerts = useMemo(
-    () => activeAlerts.filter((a) => !readAlertIds.includes(a.id)),
-    [activeAlerts, readAlertIds]
+  const activeAlerts = useMemo(
+    () => alertHistory.filter((entry) => entry.status === 'active'),
+    [alertHistory]
   )
-
-  const markAllAlertsRead = () => {
-    const allIds = activeAlerts.map((a) => a.id)
-    setReadAlertIds(allIds)
-    saveReadAlertIds(allIds)
-  }
 
   const baseMeta = SECTION_META[section]
   const activeHost =
@@ -330,6 +234,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       .filter(
         (c) =>
           c.hostname.toLowerCase().includes(trimmedQuery) ||
+          (c.alias ?? '').toLowerCase().includes(trimmedQuery) ||
           c.ip.toLowerCase().includes(trimmedQuery) ||
           c.mac.toLowerCase().includes(trimmedQuery)
       )
@@ -487,19 +392,19 @@ export const TopBar: React.FC<TopBarProps> = ({
               setAlertsOpen(nextOpen)
               setDropdownOpen(false)
               setThemeMenuOpen(false)
-              if (nextOpen && activeAlerts.length > 0) {
-                markAllAlertsRead()
+              if (nextOpen && unreadAlertsCount > 0) {
+                onMarkAllAlertsRead()
               }
             }}
             title={
-              unreadAlerts.length > 0
-                ? `${unreadAlerts.length} unread alert(s)`
+              unreadAlertsCount > 0
+                ? `${unreadAlertsCount} unread alert(s)`
                 : activeAlerts.length > 0
                 ? `${activeAlerts.length} active alert(s) (read)`
                 : 'No active alerts'
             }
             className={`relative flex h-9 w-9 items-center justify-center rounded-xl border transition-all duration-150 active:scale-95 ${
-              unreadAlerts.length > 0
+              unreadAlertsCount > 0
                 ? 'border-amber-400/70 bg-amber-500/12 text-amber-700 dark:text-amber-300'
                 : alertsOpen
                   ? 'border-sky-400/70 bg-sky-500/12 text-sky-700 dark:text-sky-300'
@@ -510,9 +415,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-haspopup="true"
           >
             <Bell className="h-4 w-4" />
-            {unreadAlerts.length > 0 && (
+            {unreadAlertsCount > 0 && (
               <span className="font-mono-tabular absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9.5px] font-bold text-white shadow-xs ring-2 ring-white dark:ring-slate-900">
-                {unreadAlerts.length}
+                {unreadAlertsCount}
               </span>
             )}
           </button>
@@ -617,6 +522,20 @@ export const TopBar: React.FC<TopBarProps> = ({
             )}
           </div>
 
+          {/* GitHub Repository Link */}
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+            title="OpenWrt Dashboard on GitHub"
+            aria-label="OpenWrt Dashboard on GitHub"
+            className="hidden h-9 w-9 items-center justify-center rounded-xl border border-slate-200/85 bg-white/75 text-slate-600 transition-all duration-150 hover:bg-white hover:text-slate-950 active:scale-95 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1] dark:hover:text-white sm:flex"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4" aria-hidden="true">
+              <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+            </svg>
+          </a>
+
           {/* Logout */}
           <button
             type="button"
@@ -673,12 +592,12 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => {
-                onSelectSection('settings')
+                onOpenNotificationsTab('settings')
                 setAlertsOpen(false)
               }}
               className="rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 hover:underline dark:text-sky-400"
             >
-              Configure Webhooks
+              Bot Settings
             </button>
           </div>
           {activeAlerts.length === 0 ? (
@@ -689,9 +608,10 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div className="max-h-72 space-y-1 overflow-y-auto pr-0.5">
               {activeAlerts.map((a) => (
                 <button
-                  key={a.id}
+                  key={a.eventKey}
                   type="button"
                   onClick={() => {
+                    onMarkAlertRead(a.eventKey)
                     onSelectSection(a.target)
                     setAlertsOpen(false)
                   }}
@@ -702,14 +622,35 @@ export const TopBar: React.FC<TopBarProps> = ({
                       a.severity === 'crit' ? 'text-rose-500' : 'text-amber-500'
                     }`}
                   />
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="font-semibold text-slate-900 dark:text-slate-100">{a.title}</div>
-                    <div className="text-[11px] text-slate-600 dark:text-slate-400">{a.detail}</div>
+                    <div className="truncate text-[11px] text-slate-600 dark:text-slate-400">
+                      {a.detail}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                      {formatAlertTimestamp(a.firstSeenAt)}
+                    </div>
                   </div>
                 </button>
               ))}
             </div>
           )}
+
+          <div className="mt-2.5 flex items-center justify-between border-t border-slate-200/70 px-1 pt-2 dark:border-white/[0.08]">
+            <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
+              {alertHistory.length} event{alertHistory.length === 1 ? '' : 's'} logged
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenNotificationsTab('history')
+                setAlertsOpen(false)
+              }}
+              className="text-[11px] font-semibold text-sky-700 hover:underline dark:text-sky-400"
+            >
+              View Alert History →
+            </button>
+          </div>
         </div>
       )}
 
@@ -805,30 +746,42 @@ export const TopBar: React.FC<TopBarProps> = ({
                 LAN Clients
               </div>
               <div className="space-y-1">
-                {searchResults.clients.map((c) => (
-                  <button
-                    key={`${c.ip}-${c.mac}`}
-                    type="button"
-                    onClick={() => {
-                      onSelectSection('network')
-                      setDropdownOpen(false)
-                    }}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-sky-500/10"
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <Laptop className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                      <span className="truncate font-medium text-slate-900 dark:text-slate-100">
-                        {c.hostname}
+                {searchResults.clients.map((c) => {
+                  const ClientIcon = resolveClientIcon(c)
+                  const displayName = getClientDisplayName(c)
+                  const hasAlias = Boolean(
+                    c.alias && c.alias.trim() !== '' && c.alias.trim() !== c.hostname
+                  )
+                  return (
+                    <button
+                      key={`${c.ip}-${c.mac}`}
+                      type="button"
+                      onClick={() => {
+                        onSelectSection('network')
+                        setDropdownOpen(false)
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-sky-500/10"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <ClientIcon className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                        <span className="truncate font-medium text-slate-900 dark:text-slate-100">
+                          {displayName}
+                        </span>
+                        {hasAlias && (
+                          <span className="hidden truncate font-mono-tabular text-[10.5px] text-slate-500 dark:text-slate-400 sm:inline">
+                            ({c.hostname})
+                          </span>
+                        )}
+                        <span className="font-mono-tabular shrink-0 text-[11px] text-slate-600 dark:text-slate-400">
+                          {c.ip}
+                        </span>
                       </span>
-                      <span className="font-mono-tabular shrink-0 text-[11px] text-slate-600 dark:text-slate-400">
-                        {c.ip}
+                      <span className="font-mono-tabular hidden shrink-0 text-[10.5px] text-slate-600 dark:text-slate-400 sm:inline">
+                        {c.mac}
                       </span>
-                    </span>
-                    <span className="font-mono-tabular hidden shrink-0 text-[10.5px] text-slate-600 dark:text-slate-400 sm:inline">
-                      {c.mac}
-                    </span>
-                  </button>
-                ))}
+                    </button>
+                  )
+                })}
               </div>
             </div>
           )}

@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.1.0] - 2026-12-29
 
 ### Added
+- Selectively merged upstream `v0.2.0` features adapted for OpenWrt `24.10`/SNAPSHOT (`x86/64`, `nftables`, Multi-WAN):
+  - **Static DHCP Leases, MAC ACL & Device Aliases**: bind/unbind static leases, DHCP whitelist/blacklist modes, and custom device aliases/icons/notes in `NetworkView` & `dashboard-api`.
+  - **Per-Client Bandwidth Limiting & Access Control**: native OpenWrt SNAPSHOT `nftables` (`inet dash_client_ctrl`) + `tc-htb` + legacy `iptables` fallback via `openwrt/usr/sbin/dashboard-client-control`, init service, and firewall reload hook, plus switch port / interface toggles.
+  - **On-Demand WAN Speedtest**: Multi-WAN-aware router speedtest (`openwrt/usr/sbin/dashboard-speedtest`) with live `SpeedtestGauge` UI & history.
+  - **Scheduled Reboot & Wi-Fi/LED Night Schedules**: AP-safe `mac80211` scheduling (`openwrt/usr/sbin/dashboard-schedule-runner`) that preserves STA Wi-Fi uplinks.
+  - **Notifications Center & Customizable Alert Templates**: dedicated `NotificationsView` with unread badge, alert timeline, and 17 editable Telegram/ntfy/Discord message templates (`parseMode`, `checkIntervalMin`).
+  - **GitHub OTA Updater**: `openwrt/usr/sbin/dashboard-updater` + `dist/version.json` + sidebar version badge targeting strictly `wenasong/openwrt-dashboard` while preserving modern LuCI `menu.d` (`order: 90`) and `dashboard.js`.
+  - **Mini Server Agent Guide & Quick-Add Cards**: hardware-agnostic Linux/OpenWrt agent guide card and subtle odd-row add cards across Overview, Mini Servers, and Cameras views.
 - Live Multi-WAN (`mwan3`) failover status panel (`Mwan3Card.tsx` on Overview & Network views) backed by zero-fork `ubus` (`mwan3 status`) + `/etc/config/mwan3` collection in `dashboard-api` (`mwan3` payload with tier/metric-sorted uplinks, transport labels, active policy/interface share, live RX/TX, online/offline durations, score/lost counts, and track target IP health).
 - QManager-style LTE / 4G-5G cellular modem telemetry (`CellularCard.tsx` on Overview & Network views) backed by 10s-cached ModemManager/`mmcli` collection in `dashboard-api` (`cellular` payload with model/firmware/IMEI, SIM/ICCID/operator, 5-bar signal strength, RSRP/RSRQ/SINR/RSSI RF tiles, Multi-WAN failover role, live traffic, `action=reconnect_lte`, and `luciPaths.modem` detection).
 - Modern OpenWrt 24.10 / SNAPSHOT (`x86/64`, e.g., VeloCloud Edge 510-LTE) support on standard HTTP port `80`.

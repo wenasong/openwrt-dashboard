@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+# Persists per-client bandwidth limits and access restrictions across reboots
+
+START=98
+STOP=10
+
+start() {
+	if [ -x /usr/sbin/dashboard-client-control ]; then
+		/usr/sbin/dashboard-client-control apply >/dev/null 2>&1 &
+	fi
+}
+
+stop() {
+	if [ -x /usr/sbin/dashboard-client-control ]; then
+		/usr/sbin/dashboard-client-control flush >/dev/null 2>&1
+	fi
+}

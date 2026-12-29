@@ -31,6 +31,8 @@ interface MiniServersViewProps {
   clients?: DhcpClient[]
   selectedServer: ArmMiniServer | null
   initialEditServer?: ArmMiniServer | null
+  openAddOnMount?: boolean
+  onClearOpenAdd?: () => void
   onClearInitialEdit?: () => void
   onSelectServer: (server: ArmMiniServer | null) => void
   onSaveServer: (server: ArmMiniServer) => Promise<void>
@@ -90,6 +92,8 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
   clients = [],
   selectedServer,
   initialEditServer,
+  openAddOnMount,
+  onClearOpenAdd,
   onClearInitialEdit,
   onSelectServer,
   onSaveServer,
@@ -169,6 +173,13 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
     }
   }, [initialEditServer, onClearInitialEdit])
 
+  React.useEffect(() => {
+    if (openAddOnMount) {
+      openAddModal()
+      onClearOpenAdd?.()
+    }
+  }, [openAddOnMount, onClearOpenAdd])
+
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!form.name.trim() || !form.ip.trim()) return
@@ -233,6 +244,8 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
   const agentOrigin = getActiveRouterOrigin()
   const agentHostPort = agentOrigin.replace(/^https?:\/\//, '')
   const agentCommand = `curl -fsSL ${agentOrigin}/dashboard/agent/install-agent.sh | sh -s -- ${agentHostPort}`
+  const agentLinuxCommand = `curl -fsSL ${agentOrigin}/dashboard/agent/install-agent.sh | sudo sh -s -- ${agentHostPort}`
+  const agentVerifyCommand = `curl -s http://127.0.0.1:9109/metrics`
 
   return (
     <div className="space-y-5">
@@ -387,6 +400,19 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
               onMoveDown={filtered.length > 1 ? () => serverSort.moveItem(srv.id, 1) : undefined}
             />
           ))}
+          {serverSort.orderedItems.length > 0 && serverSort.orderedItems.length % 2 === 1 && (
+            <button
+              type="button"
+              onClick={openAddModal}
+              className="hidden min-h-[196px] flex-col items-center justify-center gap-2 rounded-3xl border border-dashed border-slate-300/60 bg-white/25 p-6 text-slate-500 transition-all hover:border-sky-400/45 hover:bg-white/45 hover:text-sky-600 dark:border-white/[0.08] dark:bg-white/[0.015] dark:text-slate-400 dark:hover:border-sky-400/35 dark:hover:bg-white/[0.04] dark:hover:text-sky-400 lg:flex"
+            >
+              <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-900/[0.04] dark:bg-white/[0.05]">
+                <Plus className="h-5 w-5" />
+              </span>
+              <span className="text-xs font-semibold">Add Mini Server</span>
+              <span className="text-[11px] opacity-80">Connect another Linux mini server or SBC</span>
+            </button>
+          )}
         </div>
       ) : (
         /* COMPACT TABLE VIEW */
@@ -484,6 +510,112 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
           </table>
         </section>
       )}
+
+      {/* MINI SERVER AGENT SETUP GUIDE CARD */}
+      <section className="glass-panel rounded-3xl p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-600 ring-1 ring-indigo-500/25 dark:text-indigo-400">
+              <Terminal className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
+                Mini Server Agent Setup Guide
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Install the zero-dependency telemetry agent on port <code className="font-mono-tabular">9109</code> to stream live CPU, RAM, Disk, Temp &amp; Docker metrics
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/80 px-3 text-xs font-semibold text-slate-700 transition-colors hover:border-sky-400/50 hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/10 dark:hover:text-sky-400"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Register Node
+          </button>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
+          {/* Debian / Ubuntu / Linux */}
+          <div className="glass-inset rounded-2xl p-3.5">
+            <div className="mb-2 flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                1. Linux Host / SBC <span className="font-normal text-slate-500 dark:text-slate-400">(Debian / Ubuntu · systemd + python3)</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => handleCopy('guide-linux', agentLinuxCommand)}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+              >
+                {copiedId === 'guide-linux' ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-500" /> Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" /> Copy
+                  </>
+                )}
+              </button>
+            </div>
+            <div className="overflow-x-auto rounded-xl border border-white/10 bg-slate-950/90 px-3 py-2.5 font-mono-tabular text-[11px] text-sky-300">
+              <code>{agentLinuxCommand}</code>
+            </div>
+          </div>
+
+          {/* OpenWrt Node */}
+          <div className="glass-inset rounded-2xl p-3.5">
+            <div className="mb-2 flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                2. OpenWrt Node <span className="font-normal text-slate-500 dark:text-slate-400">(procd + python3 / ucode)</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => handleCopy('guide-openwrt', agentCommand)}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+              >
+                {copiedId === 'guide-openwrt' ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-500" /> Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" /> Copy
+                  </>
+                )}
+              </button>
+            </div>
+            <div className="overflow-x-auto rounded-xl border border-white/10 bg-slate-950/90 px-3 py-2.5 font-mono-tabular text-[11px] text-sky-300">
+              <code>{agentCommand}</code>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/70 bg-white/45 px-3.5 py-2.5 text-xs dark:border-white/10 dark:bg-white/[0.03]">
+          <span className="text-slate-600 dark:text-slate-300">
+            <strong className="text-slate-800 dark:text-slate-100">3. Verify &amp; Add:</strong> Test locally with{' '}
+            <code className="rounded bg-slate-900/[0.06] px-1.5 py-0.5 font-mono-tabular text-[11px] text-sky-700 dark:bg-white/10 dark:text-sky-300">
+              {agentVerifyCommand}
+            </code>{' '}
+            then click <strong>Add Server</strong> and pick the node from LAN Clients (Probe Mode: <code className="font-mono-tabular">Agent :9109</code>).
+          </span>
+          <button
+            type="button"
+            onClick={() => handleCopy('guide-verify', agentVerifyCommand)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-900/5 hover:text-sky-600 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-sky-400"
+          >
+            {copiedId === 'guide-verify' ? (
+              <Check className="h-3 w-3 text-emerald-500" />
+            ) : (
+              <Copy className="h-3 w-3" />
+            )}
+            Copy Verify
+          </button>
+        </div>
+      </section>
 
       {/* SLIDE-OVER INSPECTOR DRAWER */}
       {selectedServer && (

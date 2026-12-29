@@ -53,12 +53,14 @@ mkdir -p /www/dashboard/agent /www/cgi-bin /etc/dashboard /usr/sbin /usr/share/l
     & ssh @SshOpts $Target $prepCmd
     if ($LASTEXITCODE -ne 0) { throw "SSH preparation failed" }
 
-    Write-Host "3/4 Uploading SPA bundle, Lua CGI API, alert monitor & modern LuCI menu..." -ForegroundColor Cyan
+    Write-Host "3/4 Uploading SPA bundle, Lua CGI API, backend services & modern LuCI menu..." -ForegroundColor Cyan
     & scp @ScpOpts -r "dist\*" "${Target}:/www/dashboard/"
     & scp @ScpOpts "openwrt\www\favicon.ico" "${Target}:/www/favicon.ico"
     & scp @ScpOpts "openwrt\agent\armlogin-agent.py" "openwrt\agent\armlogin-agent-openwrt.uc" "openwrt\agent\install-agent.sh" "${Target}:/www/dashboard/agent/"
     & scp @ScpOpts "openwrt\www\cgi-bin\dashboard-api" "${Target}:/www/cgi-bin/dashboard-api"
-    & scp @ScpOpts "openwrt\usr\sbin\dashboard-alert-monitor" "${Target}:/usr/sbin/dashboard-alert-monitor"
+    & scp @ScpOpts "openwrt\usr\sbin\dashboard-alert-monitor" "openwrt\usr\sbin\dashboard-client-control" "openwrt\usr\sbin\dashboard-schedule-runner" "openwrt\usr\sbin\dashboard-speedtest" "openwrt\usr\sbin\dashboard-updater" "${Target}:/usr/sbin/"
+    & scp @ScpOpts "openwrt\etc\firewall.dashboard-clients" "${Target}:/etc/firewall.dashboard-clients"
+    & scp @ScpOpts "openwrt\etc\init.d\dashboard-client-control" "openwrt\etc\init.d\dashboard-schedules" "${Target}:/etc/init.d/"
     & scp @ScpOpts "openwrt\usr\share\luci\menu.d\luci-app-dashboard.json" "${Target}:/usr/share/luci/menu.d/luci-app-dashboard.json"
     & scp @ScpOpts "openwrt\www\luci-static\resources\view\status\dashboard.js" "${Target}:/www/luci-static/resources/view/status/dashboard.js"
 
@@ -69,14 +71,16 @@ mkdir -p /www/dashboard/agent /www/cgi-bin /etc/dashboard /usr/sbin /usr/share/l
 
     Write-Host "4/4 Setting permissions, persisting sysupgrade list & reloading uhttpd/rpcd..." -ForegroundColor Cyan
     $remoteCmd = @'
-chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
-for f in /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /www/dashboard/agent/install-agent.sh; do
+chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
+for f in /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /www/dashboard/agent/install-agent.sh; do
   sed -i 's/\r$//' "$f"
 done
-for p in /www/dashboard /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js; do
+/etc/init.d/dashboard-client-control enable 2>/dev/null || true
+/etc/init.d/dashboard-schedules enable 2>/dev/null || true
+for p in /www/dashboard /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js; do
   grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
 done
-chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js
+chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/
 /etc/init.d/rpcd restart
 /etc/init.d/uhttpd restart

@@ -1,4 +1,11 @@
-export type NavSection = 'overview' | 'servers' | 'cameras' | 'network' | 'system' | 'settings'
+export type NavSection =
+  | 'overview'
+  | 'servers'
+  | 'cameras'
+  | 'network'
+  | 'system'
+  | 'notifications'
+  | 'settings'
 export type ThemeMode = 'light' | 'dark' | 'auto'
 
 export interface IspInfo {
@@ -32,6 +39,36 @@ export interface WanEventEntry {
   time: string
   event: 'up' | 'down' | 'ip_changed'
   detail: string
+}
+
+export type SpeedtestPhase = 'idle' | 'ping' | 'download' | 'upload' | 'done' | 'cancelled' | 'error'
+
+export interface SpeedtestHistoryItem {
+  testedAt: string
+  downloadMbps: number
+  uploadMbps: number
+  pingMs: number
+  jitterMs: number
+  server: string
+  protocol?: 'https' | 'http'
+  streams?: number
+}
+
+export interface SpeedtestStatus {
+  status: 'idle' | 'running' | 'done' | 'cancelled' | 'error'
+  phase: SpeedtestPhase
+  startedAt?: number
+  elapsedSec: number
+  downloadMbps: number
+  uploadMbps: number
+  pingMs: number
+  jitterMs: number
+  server: string
+  protocol?: 'https' | 'http'
+  streams?: number
+  testedAt: string
+  error?: string
+  history: SpeedtestHistoryItem[]
 }
 
 export interface IspHealthInfo {
@@ -100,8 +137,11 @@ export interface NetworkInterface {
   txMbps: number
   rxTotalGb: number
   txTotalGb: number
+  rxPackets?: number
+  txPackets?: number
   uptimeSeconds: number
   mac?: string
+  bridgeMembers?: string[]
 }
 
 export interface SwitchPortInfo {
@@ -109,18 +149,87 @@ export interface SwitchPortInfo {
   label: string
   role: 'WAN' | 'LAN' | string
   connected: boolean
+  enabled?: boolean
   speedMbps: number
   duplex?: 'full' | 'half'
 }
 
+export interface StaticDhcpLease {
+  sectionId: string
+  mac: string
+  ip: string
+  name?: string
+}
+
+export type DhcpAclMode = 'disabled' | 'blacklist' | 'whitelist'
+
+export interface DhcpBlacklistEntry {
+  sectionId?: string
+  mac: string
+  name?: string
+  note?: string
+  addedAt?: string
+  enforced?: boolean
+}
+
+export interface DhcpAccessControl {
+  mode: DhcpAclMode
+  dynamicDhcp: boolean
+  lanDhcpSection: string
+  whitelistCount: number
+  blacklistCount: number
+  blacklist: DhcpBlacklistEntry[]
+  adminIp?: string | null
+  adminMac?: string | null
+}
+
+export type DeviceIconKind =
+  | 'laptop'
+  | 'smartphone'
+  | 'tablet'
+  | 'server'
+  | 'camera'
+  | 'tv'
+  | 'router'
+  | 'ap'
+  | 'switch'
+  | 'nas'
+  | 'printer'
+  | 'gaming'
+  | 'iot'
+
+export type ClientBlockMode = 'wan' | 'full'
+
+export interface ClientControlStatus {
+  shaperEngine: 'tc-htb' | 'nftables' | 'iptables-hashlimit' | 'none' | string
+  wanDevice?: string
+  fastPathMode?: string
+  appliedRules?: number
+  blockedCount: number
+  limitedCount: number
+  appliedAt?: string
+}
+
 export interface DhcpClient {
   hostname: string
+  alias?: string
+  icon?: DeviceIconKind
+  notes?: string
   ip: string
   mac: string
   interface: string
   leaseExpires: string
   active: boolean
   trusted?: boolean
+  blocked?: boolean
+  blockMode?: ClientBlockMode
+  limitDownKbps?: number
+  limitUpKbps?: number
+  staticLease?: boolean
+  staticLeaseIp?: string
+  staticLeaseName?: string
+  dhcpBlacklisted?: boolean
+  isCurrentAdmin?: boolean
   connectionType?: 'wifi' | 'lan'
   band?: string
   ssid?: string
@@ -354,6 +463,9 @@ export interface DashboardSnapshot {
   interfaces: NetworkInterface[]
   switchPorts?: SwitchPortInfo[]
   clients: DhcpClient[]
+  staticLeases?: StaticDhcpLease[]
+  dhcpAccessControl?: DhcpAccessControl
+  clientControlStatus?: ClientControlStatus | null
   processes: ProcessItem[]
   logs: SystemLogEntry[]
   conntrack: {
@@ -365,9 +477,35 @@ export interface DashboardSnapshot {
   cameras: IpCamera[]
 }
 
+export type AlertTemplateKey =
+  | 'header'
+  | 'footer'
+  | 'router_temp_alert'
+  | 'router_temp_recovery'
+  | 'server_temp_alert'
+  | 'server_temp_recovery'
+  | 'server_offline'
+  | 'server_online'
+  | 'camera_offline'
+  | 'camera_online'
+  | 'wan_down'
+  | 'wan_up'
+  | 'wan_ip_changed'
+  | 'isp_degraded'
+  | 'isp_recovered'
+  | 'unknown_device_joined'
+  | 'unknown_device_left'
+
+export interface AlertTemplateConfig {
+  enabled: boolean
+  body: string
+}
+
 export interface AlertConfig {
   enabled: boolean
   provider: 'telegram' | 'ntfy' | 'discord'
+  parseMode?: 'html' | 'plain'
+  checkIntervalMin?: number
   telegramBotToken: string
   telegramChatId: string
   telegramThreadId: string
@@ -381,6 +519,75 @@ export interface AlertConfig {
   notifyWanDown: boolean
   notifyNewDevice: boolean
   notifyIspDegraded: boolean
+  templates?: Partial<Record<AlertTemplateKey, AlertTemplateConfig>>
+}
+
+export type WifiScheduleBand = '2.4G' | '5G' | 'guest'
+
+export interface RouterSchedulesConfig {
+  reboot: {
+    enabled: boolean
+    days: number[]
+    time: string
+  }
+  led: {
+    manualOff: boolean
+    nightModeEnabled: boolean
+    offTime: string
+    onTime: string
+  }
+  wifi: {
+    enabled: boolean
+    bands: WifiScheduleBand[]
+    days: number[]
+    offTime: string
+    onTime: string
+  }
+}
+
+export interface RouterSchedulesResponse {
+  schedules: RouterSchedulesConfig
+  localTime: string
+  ledOff: boolean
+  ledCount: number
+}
+
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'restarting'
+  | 'done'
+  | 'error'
+
+export interface DashboardUpdateInfo {
+  currentVersion: string
+  latestVersion: string
+  latestTag: string
+  releaseName: string
+  publishedAt: string
+  releaseUrl: string
+  releaseNotes?: string
+  assetName?: string
+  assetUrl?: string
+  assetSize?: number
+  updateAvailable: boolean
+  checkedAt?: string
+  source?: 'router' | 'github-direct'
+  error?: string
+}
+
+export interface DashboardUpdateJobState {
+  status: 'idle' | 'running' | 'done' | 'error'
+  phase: UpdatePhase
+  targetVersion?: string
+  message?: string
+  error?: string
+  startedAt?: number
+  elapsedSec?: number
+  finishedAt?: string
 }
 
 export interface DashboardSettings {

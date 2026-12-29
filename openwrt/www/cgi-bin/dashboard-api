@@ -32,6 +32,25 @@ local AUTH_FAIL_FILE = "/tmp/dashboard-auth-fail.json"
 local SESSION_TTL = 86400
 local MAX_BODY_BYTES = 1048576
 
+local CFG = {
+	SCHEDULES_FILE = "/etc/dashboard/schedules.json",
+	DHCP_ACL_FILE = "/etc/dashboard/dhcp-acl.json",
+	DEVICE_META_FILE = "/etc/dashboard/device-meta.json",
+	PORT_STATE_FILE = "/etc/dashboard/port-state.json",
+	CLIENT_POLICIES_FILE = "/etc/dashboard/client-policies.json",
+	CLIENT_CONTROL_STATUS_FILE = "/tmp/dashboard-client-control-status.json",
+	CLIENT_CONTROL_BIN = "/usr/sbin/dashboard-client-control",
+	SPEEDTEST_BIN = "/usr/sbin/dashboard-speedtest",
+	SPEEDTEST_LOCK_FILE = "/tmp/dashboard-speedtest.lock",
+	SPEEDTEST_STATE_FILE = "/tmp/dashboard-speedtest.json",
+	SPEEDTEST_CANCEL_FILE = "/tmp/dashboard-speedtest.cancel",
+	SPEEDTEST_HISTORY_FILE = "/etc/dashboard/speedtest-history.json",
+	SCHEDULE_RUNNER_BIN = "/usr/sbin/dashboard-schedule-runner",
+	UPDATER_BIN = "/usr/sbin/dashboard-updater",
+	UPDATE_STATE_FILE = "/tmp/dashboard-update-state.json",
+	UPDATE_LOCK_FILE = "/tmp/dashboard-update.lock",
+}
+
 local function init_rng()
 	local seed = math.floor(os.time()) % 1000000000
 	local f = io.open("/dev/urandom", "rb")
@@ -161,7 +180,150 @@ local function run_cmd(cmd)
 	return trim(out)
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "switchPorts", "clients", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "restored", "trackTargets", "policies", "members" }
+local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "restored", "trackTargets", "policies", "members", "days", "bands" }
+
+local SCHED = {}
+
+function SCHED.defaults()
+	return {
+		reboot = { enabled = false, days = { 0 }, time = "03:30" },
+		led = { manualOff = false, nightModeEnabled = false, offTime = "22:00", onTime = "06:00" },
+		wifi = { enabled = false, bands = { "2.4G", "5G" }, days = { 0, 1, 2, 3, 4, 5, 6 }, offTime = "00:00", onTime = "06:00" },
+	}
+end
+
+function SCHED.parse_hhmm(s)
+	if type(s) ~= "string" then return nil, nil end
+	local h_s, m_s = s:match("^(%d%d?):(%d%d)$")
+	local h, m = tonumber(h_s), tonumber(m_s)
+	if not h or not m or h < 0 or h > 23 or m < 0 or m > 59 then return nil, nil end
+	return h, m
+end
+
+function SCHED.sanitize_days(raw_days, fallback)
+	if type(raw_days) ~= "table" then return fallback end
+	local seen, out = {}, {}
+	for _, d in ipairs(raw_days) do
+		local n = tonumber(d)
+		if n and n == math.floor(n) and n >= 0 and n <= 6 and not seen[n] then
+			seen[n] = true
+			out[#out + 1] = n
+		end
+	end
+	table.sort(out)
+	return #out > 0 and out or fallback
+end
+
+function SCHED.sanitize_bands(raw_bands)
+	local allowed = { ["2.4G"] = true, ["5G"] = true, ["guest"] = true }
+	local seen, out = {}, {}
+	if type(raw_bands) == "table" then
+		for _, b in ipairs(raw_bands) do
+			if type(b) == "string" and allowed[b] and not seen[b] then
+				seen[b] = true
+				out[#out + 1] = b
+			end
+		end
+	end
+	return #out > 0 and out or { "2.4G", "5G" }
+end
+
+function SCHED.validate(raw)
+	if type(raw) ~= "table" then return nil, "Invalid schedules JSON" end
+	local def = SCHED.defaults()
+	local r = type(raw.reboot) == "table" and raw.reboot or def.reboot
+	local l = type(raw.led) == "table" and raw.led or def.led
+	local w = type(raw.wifi) == "table" and raw.wifi or def.wifi
+
+	local rh, rm = SCHED.parse_hhmm(r.time or def.reboot.time)
+	if not rh then return nil, "Invalid scheduled reboot time (expected HH:MM)" end
+	local loff_h, loff_m = SCHED.parse_hhmm(l.offTime or def.led.offTime)
+	local lon_h, lon_m = SCHED.parse_hhmm(l.onTime or def.led.onTime)
+	if not loff_h or not lon_h then return nil, "Invalid LED schedule time (expected HH:MM)" end
+	local woff_h, woff_m = SCHED.parse_hhmm(w.offTime or def.wifi.offTime)
+	local won_h, won_m = SCHED.parse_hhmm(w.onTime or def.wifi.onTime)
+	if not woff_h or not won_h then return nil, "Invalid Wi-Fi schedule time (expected HH:MM)" end
+
+	return {
+		reboot = {
+			enabled = (r.enabled == true),
+			days = SCHED.sanitize_days(r.days, { 0 }),
+			time = string.format("%02d:%02d", rh, rm),
+		},
+		led = {
+			manualOff = (l.manualOff == true),
+			nightModeEnabled = (l.nightModeEnabled == true),
+			offTime = string.format("%02d:%02d", loff_h, loff_m),
+			onTime = string.format("%02d:%02d", lon_h, lon_m),
+		},
+		wifi = {
+			enabled = (w.enabled == true),
+			bands = SCHED.sanitize_bands(w.bands),
+			days = SCHED.sanitize_days(w.days, { 0, 1, 2, 3, 4, 5, 6 }),
+			offTime = string.format("%02d:%02d", woff_h, woff_m),
+			onTime = string.format("%02d:%02d", won_h, won_m),
+		},
+	}, nil
+end
+
+function SCHED.days_to_cron(days)
+	if #days >= 7 then return "*" end
+	local parts = {}
+	for _, d in ipairs(days) do parts[#parts + 1] = tostring(d) end
+	return table.concat(parts, ",")
+end
+
+function SCHED.shift_days_next(days)
+	if #days >= 7 then return "*" end
+	local seen, out = {}, {}
+	for _, d in ipairs(days) do
+		local nd = (d + 1) % 7
+		if not seen[nd] then
+			seen[nd] = true
+			out[#out + 1] = nd
+		end
+	end
+	table.sort(out)
+	return SCHED.days_to_cron(out)
+end
+
+function SCHED.sync_cron(sched)
+	local cron_raw = read_file(CRONTAB_FILE) or ""
+	local kept = {}
+	for line in cron_raw:gmatch("[^\n]+") do
+		if not line:find("dashboard%-schedule%-runner") and not line:find("# dashboard%-schedule") then
+			kept[#kept + 1] = line
+		end
+	end
+
+	if sched.reboot.enabled then
+		local h, m = SCHED.parse_hhmm(sched.reboot.time)
+		local d_expr = SCHED.days_to_cron(sched.reboot.days)
+		kept[#kept + 1] = string.format("%d %d * * %s %s reboot # dashboard-schedule", m, h, d_expr, CFG.SCHEDULE_RUNNER_BIN)
+	end
+
+	if sched.led.nightModeEnabled then
+		local oh, om = SCHED.parse_hhmm(sched.led.offTime)
+		local nh, nm = SCHED.parse_hhmm(sched.led.onTime)
+		kept[#kept + 1] = string.format("%d %d * * * %s led_off # dashboard-schedule", om, oh, CFG.SCHEDULE_RUNNER_BIN)
+		kept[#kept + 1] = string.format("%d %d * * * %s led_on # dashboard-schedule", nm, nh, CFG.SCHEDULE_RUNNER_BIN)
+	end
+
+	if sched.wifi.enabled then
+		local oh, om = SCHED.parse_hhmm(sched.wifi.offTime)
+		local nh, nm = SCHED.parse_hhmm(sched.wifi.onTime)
+		local bands_csv = table.concat(sched.wifi.bands, ",")
+		local off_days = SCHED.days_to_cron(sched.wifi.days)
+		local on_days = ((oh * 60 + om) > (nh * 60 + nm)) and SCHED.shift_days_next(sched.wifi.days) or off_days
+		kept[#kept + 1] = string.format("%d %d * * %s %s wifi_off %s # dashboard-schedule", om, oh, off_days, CFG.SCHEDULE_RUNNER_BIN, bands_csv)
+		kept[#kept + 1] = string.format("%d %d * * %s %s wifi_on %s # dashboard-schedule", nm, nh, on_days, CFG.SCHEDULE_RUNNER_BIN, bands_csv)
+	end
+
+	os.execute("mkdir -p /etc/crontabs")
+	write_file(CRONTAB_FILE, (#kept > 0 and (table.concat(kept, "\n") .. "\n") or ""))
+	os.execute("(/etc/init.d/cron reload </dev/null >/dev/null 2>&1) &")
+	os.execute("sync")
+end
 
 local function fix_empty_arrays(encoded)
 	for _, k in ipairs(ARRAY_KEYS) do
@@ -796,8 +958,10 @@ local function read_net_rates()
 			for n in rest:gmatch("%d+") do
 				nums[#nums + 1] = tonumber(n)
 			end
-			if #nums >= 9 then
-				curr[dev] = { rx = nums[1], tx = nums[9] }
+			if #nums >= 10 then
+				curr[dev] = { rx = nums[1], rxPkts = nums[2], tx = nums[9], txPkts = nums[10] }
+			elseif #nums >= 9 then
+				curr[dev] = { rx = nums[1], rxPkts = nums[2] or 0, tx = nums[9], txPkts = 0 }
 			end
 		end
 	end
@@ -816,6 +980,8 @@ local function read_net_rates()
 			txMbps = tonumber(string.format("%.2f", (tx_bps * 8.0) / 1000000.0)),
 			rxTotalGb = tonumber(string.format("%.2f", val.rx / 1073741824.0)),
 			txTotalGb = tonumber(string.format("%.2f", val.tx / 1073741824.0)),
+			rxPackets = val.rxPkts or 0,
+			txPackets = val.txPkts or 0,
 		}
 	end
 	return rates
@@ -901,7 +1067,473 @@ local function load_known_devices(clients_for_seed)
 	return known
 end
 
-local function read_clients()
+local DHCP = {
+	ALLOWED_ICONS = {
+		laptop = true, smartphone = true, tablet = true, server = true,
+		camera = true, tv = true, router = true, ap = true,
+		switch = true, nas = true, printer = true, gaming = true, iot = true,
+	},
+}
+
+function DHCP.sanitize_meta_text(raw, max_len)
+	if type(raw) ~= "string" then return "" end
+	local clean = trim((raw:gsub("[%c]+", " ")))
+	if #clean > max_len then clean = trim(clean:sub(1, max_len)) end
+	return clean
+end
+
+function DHCP.is_valid_mac(raw_mac)
+	if type(raw_mac) ~= "string" then return false end
+	local cleaned = trim(raw_mac)
+	return cleaned:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") ~= nil
+		or cleaned:match("^%x%x%-%x%x%-%x%x%-%x%x%-%x%x%-%x%x$") ~= nil
+end
+
+function DHCP.ipv4_to_num(ip)
+	if type(ip) ~= "string" then return nil end
+	local a, b, c, d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	if not a then return nil end
+	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+	if not a or a > 255 or b > 255 or c > 255 or d > 255 then return nil end
+	if ip ~= string.format("%d.%d.%d.%d", a, b, c, d) then return nil end
+	return ((a * 256 + b) * 256 + c) * 256 + d
+end
+
+function DHCP.netmask_to_prefix(mask_str)
+	local mask_num = DHCP.ipv4_to_num(mask_str)
+	if not mask_num then return nil end
+	local host_size = 4294967296 - mask_num
+	local p, v = 32, 1
+	while v < host_size and p > 0 do
+		v = v * 2
+		p = p - 1
+	end
+	return (v == host_size) and p or nil
+end
+
+function DHCP.get_lan_subnet()
+	local lan_ip, prefix = nil, nil
+	if ok_ubus and ubus then
+		local conn = ubus.connect()
+		if conn then
+			local lan = conn:call("network.interface.lan", "status", {})
+			conn:close()
+			if type(lan) == "table" then
+				local ips = lan["ipv4-address"]
+				if type(ips) == "table" and #ips > 0 and ips[1].address then
+					lan_ip = tostring(ips[1].address)
+					prefix = tonumber(ips[1].mask)
+				end
+			end
+		end
+	end
+	if not lan_ip then
+		local uci_ip = trim(run_cmd("uci -q get network.lan.ipaddr 2>/dev/null"))
+		if DHCP.ipv4_to_num(uci_ip) then lan_ip = uci_ip end
+	end
+	if not prefix then
+		local uci_mask = trim(run_cmd("uci -q get network.lan.netmask 2>/dev/null"))
+		prefix = DHCP.netmask_to_prefix(uci_mask)
+	end
+	return lan_ip or "192.168.1.1", prefix or 24
+end
+
+function DHCP.validate_lan_client_ip(ip)
+	local ip_num = DHCP.ipv4_to_num(ip)
+	if not ip_num then return false, "Invalid IPv4 address format" end
+	local lan_ip, prefix = DHCP.get_lan_subnet()
+	local lan_num = DHCP.ipv4_to_num(lan_ip)
+	if not lan_num or prefix < 8 or prefix > 30 then return true, nil end
+	local host_size = 2 ^ (32 - prefix)
+	local net_addr = math.floor(lan_num / host_size) * host_size
+	local bcast_addr = net_addr + host_size - 1
+	if ip_num < net_addr or ip_num > bcast_addr then
+		return false, string.format("IP %s is outside LAN subnet (%s/%d)", ip, lan_ip, prefix)
+	end
+	if ip_num == net_addr or ip_num == bcast_addr then
+		return false, "IP cannot be the network or broadcast address"
+	end
+	if ip_num == lan_num then
+		return false, string.format("IP %s is reserved by the router gateway", lan_ip)
+	end
+	return true, nil
+end
+
+function DHCP.sanitize_lease_name(raw_name)
+	if type(raw_name) ~= "string" then return "" end
+	local s = trim(raw_name):gsub("[%c]", ""):gsub("[^%w%._%-]", "-"):gsub("%-+", "-"):gsub("^%-+", ""):gsub("%-+$", "")
+	if #s > 63 then s = s:sub(1, 63) end
+	return s
+end
+
+function DHCP.unquote_uci(val)
+	val = trim(val or "")
+	if val:sub(1, 1) == "'" and val:sub(-1) == "'" and #val >= 2 then
+		val = val:sub(2, -2):gsub("'\\''", "'")
+	elseif val:sub(1, 1) == '"' and val:sub(-1) == '"' and #val >= 2 then
+		val = val:sub(2, -2)
+	end
+	return val
+end
+
+function DHCP.get_lan_section()
+	local raw = run_cmd("uci -q show dhcp 2>/dev/null")
+	local first_dhcp = nil
+	for line in raw:gmatch("[^\r\n]+") do
+		local sec = line:match("^dhcp%.([^%.=]+)=dhcp$")
+		if sec and not first_dhcp then first_dhcp = sec end
+		local s, iface = line:match("^dhcp%.([^%.=]+)%.interface=(.*)$")
+		if s and DHCP.unquote_uci(iface) == "lan" then return s end
+	end
+	return first_dhcp or "lan"
+end
+
+function DHCP.read_hosts()
+	local raw = run_cmd("uci -q show dhcp 2>/dev/null")
+	local hosts, order = {}, {}
+	for line in raw:gmatch("[^\r\n]+") do
+		local sec = line:match("^dhcp%.([^%.=]+)=host$")
+		if sec then
+			if not hosts[sec] then
+				hosts[sec] = { sectionId = sec, mac = "", ip = "", name = "", ignore = false }
+				order[#order + 1] = sec
+			end
+		else
+			local s, field, val = line:match("^dhcp%.([^%.=]+)%.([%w_]+)=(.*)$")
+			if s and hosts[s] then
+				if field == "mac" then
+					local unq = DHCP.unquote_uci(val)
+					local first_mac = unq:match("(%x%x[:%-]%x%x[:%-]%x%x[:%-]%x%x[:%-]%x%x[:%-]%x%x)") or unq
+					hosts[s].mac = format_mac_colon(first_mac)
+				elseif field == "ip" then
+					hosts[s].ip = DHCP.unquote_uci(val)
+				elseif field == "name" then
+					hosts[s].name = DHCP.unquote_uci(val)
+				elseif field == "ignore" then
+					local unq = string.lower(DHCP.unquote_uci(val))
+					hosts[s].ignore = (unq == "1" or unq == "true" or unq == "yes")
+				end
+			end
+		end
+	end
+
+	local static_leases, static_by_mac, ignored_hosts, ignored_by_mac, all_by_mac = {}, {}, {}, {}, {}
+	for _, sec in ipairs(order) do
+		local h = hosts[sec]
+		if h and h.mac ~= "" then
+			local key = normalize_mac_key(h.mac)
+			if h.ignore then
+				local entry = { sectionId = h.sectionId, mac = h.mac, name = h.name ~= "" and h.name or nil, ignore = true }
+				ignored_hosts[#ignored_hosts + 1] = entry
+				ignored_by_mac[key] = entry
+				if not all_by_mac[key] then all_by_mac[key] = entry end
+			elseif h.ip ~= "" then
+				local entry = { sectionId = h.sectionId, mac = h.mac, ip = h.ip, name = h.name ~= "" and h.name or nil, ignore = false }
+				static_leases[#static_leases + 1] = entry
+				static_by_mac[key] = entry
+				all_by_mac[key] = entry
+			end
+		end
+	end
+	return static_leases, static_by_mac, ignored_hosts, ignored_by_mac, all_by_mac
+end
+
+function DHCP.get_remote_ipv4()
+	local remote = trim(os.getenv("REMOTE_ADDR") or ""):gsub("^::ffff:", "")
+	return DHCP.ipv4_to_num(remote) and remote or nil
+end
+
+function DHCP.resolve_mac_for_ip(ip, clients, static_leases)
+	if not ip or ip == "" then return nil end
+	if type(clients) == "table" then
+		for _, c in ipairs(clients) do
+			if c.ip == ip and c.mac and c.mac ~= "" then return format_mac_colon(c.mac) end
+		end
+	end
+	local leases_raw = read_file("/tmp/dhcp.leases") or ""
+	for line in leases_raw:gmatch("[^\r\n]+") do
+		local _, mac, lip = line:match("^(%d+)%s+(%S+)%s+(%S+)")
+		if lip == ip and mac and DHCP.is_valid_mac(mac) then return format_mac_colon(mac) end
+	end
+	local laninfos = read_json("/etc/.laninfos.json")
+	if type(laninfos) == "table" then
+		for _, item in ipairs(laninfos) do
+			if type(item) == "table" and item.ip == ip and item.mac and DHCP.is_valid_mac(item.mac) then
+				return format_mac_colon(item.mac)
+			end
+		end
+	end
+	local arp_raw = read_file("/proc/net/arp") or ""
+	for line in arp_raw:gmatch("[^\r\n]+") do
+		local aip, _, _, amac = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+		if aip == ip and amac and DHCP.is_valid_mac(amac) and amac ~= "00:00:00:00:00:00" then
+			return format_mac_colon(amac)
+		end
+	end
+	local neigh_raw = run_cmd("ip -4 neigh show dev br-lan 2>/dev/null")
+	for line in neigh_raw:gmatch("[^\r\n]+") do
+		local nip, nmac = line:match("^([0-9%.]+)%s+lladdr%s+([0-9a-fA-F:]+)")
+		if nip == ip and nmac and DHCP.is_valid_mac(nmac) then return format_mac_colon(nmac) end
+	end
+	if type(static_leases) == "table" then
+		for _, l in ipairs(static_leases) do
+			if l.ip == ip and l.mac and l.mac ~= "" then return format_mac_colon(l.mac) end
+		end
+	end
+	return nil
+end
+
+function DHCP.sanitize_acl_note(raw_note)
+	if type(raw_note) ~= "string" then return "" end
+	local s = trim(raw_note:gsub("[%c]", " "))
+	if #s > 120 then s = s:sub(1, 120) end
+	return s
+end
+
+function DHCP.load_acl_file()
+	local data = read_json(CFG.DHCP_ACL_FILE)
+	if type(data) ~= "table" then return nil end
+	local list = {}
+	if type(data.blacklist) == "table" then
+		for _, item in ipairs(data.blacklist) do
+			if type(item) == "table" and item.mac and DHCP.is_valid_mac(item.mac) then
+				list[#list + 1] = {
+					mac = format_mac_colon(item.mac),
+					name = item.name and DHCP.sanitize_lease_name(item.name) or nil,
+					note = item.note and DHCP.sanitize_acl_note(item.note) or nil,
+					addedAt = type(item.addedAt) == "string" and item.addedAt or nil,
+				}
+			end
+		end
+	end
+	local mode = data.mode
+	if mode ~= "disabled" and mode ~= "blacklist" and mode ~= "whitelist" then mode = nil end
+	return { mode = mode, blacklist = list }
+end
+
+function DHCP.save_acl_file(mode, blacklist)
+	os.execute("mkdir -p /etc/dashboard")
+	local clean_list = {}
+	for _, item in ipairs(blacklist or {}) do
+		if type(item) == "table" and item.mac and DHCP.is_valid_mac(item.mac) then
+			clean_list[#clean_list + 1] = {
+				mac = format_mac_colon(item.mac),
+				name = (item.name and item.name ~= "") and DHCP.sanitize_lease_name(item.name) or nil,
+				note = (item.note and item.note ~= "") and DHCP.sanitize_acl_note(item.note) or nil,
+				addedAt = item.addedAt,
+			}
+		end
+	end
+	write_file(CFG.DHCP_ACL_FILE, fix_empty_arrays(cjson.encode({ mode = mode, blacklist = clean_list })))
+end
+
+function DHCP.remove_from_blacklist_file(mac_key)
+	local stored = DHCP.load_acl_file()
+	if not stored then return end
+	local kept, removed = {}, false
+	for _, item in ipairs(stored.blacklist or {}) do
+		if normalize_mac_key(item.mac) == mac_key then removed = true
+		else kept[#kept + 1] = item end
+	end
+	if removed then DHCP.save_acl_file(stored.mode or "blacklist", kept) end
+end
+
+function DHCP.read_access_control(clients, static_leases, ignored_hosts)
+	if not static_leases or not ignored_hosts then
+		local sl, _, ig = DHCP.read_hosts()
+		static_leases = static_leases or sl
+		ignored_hosts = ignored_hosts or ig
+	end
+	local lan_sec = DHCP.get_lan_section()
+	local dyn_val = trim(run_cmd("uci -q get " .. shell_quote("dhcp." .. lan_sec .. ".dynamicdhcp") .. " 2>/dev/null"))
+	local dynamic_disabled = (dyn_val == "0")
+
+	local stored = DHCP.load_acl_file()
+	local merged, by_mac = {}, {}
+	if stored and type(stored.blacklist) == "table" then
+		for _, item in ipairs(stored.blacklist) do
+			local key = normalize_mac_key(item.mac)
+			if key ~= "" and not by_mac[key] then
+				local entry = {
+					mac = item.mac,
+					name = (item.name and item.name ~= "") and item.name or nil,
+					note = (item.note and item.note ~= "") and item.note or nil,
+					addedAt = item.addedAt,
+					enforced = false,
+				}
+				merged[#merged + 1] = entry
+				by_mac[key] = entry
+			end
+		end
+	end
+	for _, ig in ipairs(ignored_hosts or {}) do
+		local key = normalize_mac_key(ig.mac)
+		if key ~= "" then
+			if by_mac[key] then
+				by_mac[key].sectionId = ig.sectionId
+				by_mac[key].enforced = true
+				if not by_mac[key].name and ig.name then by_mac[key].name = ig.name end
+			else
+				local entry = { sectionId = ig.sectionId, mac = ig.mac, name = ig.name, enforced = true }
+				merged[#merged + 1] = entry
+				by_mac[key] = entry
+			end
+		end
+	end
+
+	local mode = "disabled"
+	if dynamic_disabled then mode = "whitelist"
+	elseif stored and stored.mode == "disabled" and #ignored_hosts == 0 then mode = "disabled"
+	elseif #ignored_hosts > 0 or (stored and stored.mode == "blacklist") then mode = "blacklist" end
+
+	local admin_ip = DHCP.get_remote_ipv4()
+	local admin_mac = DHCP.resolve_mac_for_ip(admin_ip, clients, static_leases)
+	return {
+		mode = mode,
+		dynamicDhcp = not dynamic_disabled,
+		lanDhcpSection = lan_sec,
+		whitelistCount = #static_leases,
+		blacklistCount = #merged,
+		blacklist = merged,
+		adminIp = admin_ip,
+		adminMac = admin_mac,
+	}, by_mac
+end
+
+function DHCP.mark_trusted(mac_raw, hostname, ip)
+	if not DHCP.is_valid_mac(mac_raw) then return end
+	local mac = format_mac_colon(mac_raw)
+	local known = read_json(KNOWN_DEVICES_FILE)
+	if type(known) ~= "table" then known = {} end
+	if known[mac] then
+		if hostname and hostname ~= "" and known[mac].hostname == known[mac].ip then known[mac].hostname = hostname end
+		if ip and ip ~= "" then known[mac].ip = ip end
+	else
+		known[mac] = {
+			mac = mac,
+			hostname = (hostname and hostname ~= "") and hostname or (ip and ip ~= "" and ip or mac),
+			ip = ip or "",
+			trustedAt = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ"),
+		}
+	end
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(KNOWN_DEVICES_FILE, cjson.encode(known))
+end
+
+function DHCP.commit_and_reload()
+	os.execute("uci commit dhcp >/dev/null 2>&1 && sync")
+	os.execute("(/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1) &")
+end
+
+function DHCP.sync_acl_to_uci(mode, blacklist, skip_reload)
+	if mode ~= "disabled" and mode ~= "blacklist" and mode ~= "whitelist" then
+		return false, "Invalid DHCP access control mode"
+	end
+	local lan_sec = DHCP.get_lan_section()
+	if not lan_sec:match("^[%w_@%[%]%-]+$") then return false, "Invalid LAN DHCP section" end
+
+	local dyn_val = (mode == "whitelist") and "0" or "1"
+	os.execute("uci set " .. shell_quote("dhcp." .. lan_sec .. ".dynamicdhcp=" .. dyn_val) .. " >/dev/null 2>&1")
+	local _, _, ignored_hosts, _, all_by_mac = DHCP.read_hosts()
+
+	if mode == "disabled" then
+		for _, ig in ipairs(ignored_hosts) do
+			if ig.sectionId and ig.sectionId:match("^[%w_@%[%]%-]+$") then
+				os.execute("uci delete " .. shell_quote("dhcp." .. ig.sectionId) .. " >/dev/null 2>&1")
+			end
+		end
+	else
+		local wanted = {}
+		for _, item in ipairs(blacklist or {}) do
+			if type(item) == "table" and item.mac and DHCP.is_valid_mac(item.mac) then
+				wanted[normalize_mac_key(item.mac)] = item
+			end
+		end
+		for _, ig in ipairs(ignored_hosts) do
+			local key = normalize_mac_key(ig.mac)
+			if not wanted[key] and ig.sectionId and ig.sectionId:match("^[%w_@%[%]%-]+$") then
+				os.execute("uci delete " .. shell_quote("dhcp." .. ig.sectionId) .. " >/dev/null 2>&1")
+			end
+		end
+		for key, item in pairs(wanted) do
+			local mac = format_mac_colon(item.mac)
+			local name = DHCP.sanitize_lease_name(item.name or "")
+			local existing = all_by_mac[key]
+			local sec = nil
+			if existing and existing.sectionId and existing.sectionId:match("^[%w_@%[%]%-]+$") then
+				sec = existing.sectionId
+			else
+				local added = trim(run_cmd("uci add dhcp host 2>/dev/null"))
+				if added:match("^[%w_@%[%]%-]+$") then sec = added end
+			end
+			if sec then
+				os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".mac=" .. mac) .. " >/dev/null 2>&1")
+				os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".ignore=1") .. " >/dev/null 2>&1")
+				os.execute("uci -q delete " .. shell_quote("dhcp." .. sec .. ".ip") .. " >/dev/null 2>&1")
+				if name ~= "" then
+					os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".name=" .. name) .. " >/dev/null 2>&1")
+				else
+					os.execute("uci -q delete " .. shell_quote("dhcp." .. sec .. ".name") .. " >/dev/null 2>&1")
+				end
+			end
+		end
+	end
+
+	DHCP.save_acl_file(mode, blacklist)
+	if not skip_reload then DHCP.commit_and_reload() end
+	return true, nil
+end
+
+function DHCP.upsert_static_lease(mac_raw, ip_raw, name_raw, skip_reload)
+	if not DHCP.is_valid_mac(mac_raw) then
+		return false, "Invalid MAC address format (expected AA:BB:CC:DD:EE:FF)", 400
+	end
+	local mac = format_mac_colon(mac_raw)
+	local ip = trim(tostring(ip_raw or ""))
+	local valid_ip, ip_err = DHCP.validate_lan_client_ip(ip)
+	if not valid_ip then return false, ip_err, 400 end
+	local name = DHCP.sanitize_lease_name(name_raw or "")
+	local leases, static_by_mac, _, _, all_by_mac = DHCP.read_hosts()
+	local target_key = normalize_mac_key(mac)
+
+	for _, existing in ipairs(leases) do
+		if existing.ip == ip and normalize_mac_key(existing.mac) ~= target_key then
+			return false, string.format("IP %s is already bound to %s", ip, existing.mac), 409
+		end
+	end
+
+	local existing = all_by_mac[target_key]
+	local sec = nil
+	local updated = (static_by_mac[target_key] ~= nil)
+	if existing and existing.sectionId and existing.sectionId:match("^[%w_@%[%]%-]+$") then
+		sec = existing.sectionId
+	else
+		local added = trim(run_cmd("uci add dhcp host 2>/dev/null"))
+		if not added:match("^[%w_@%[%]%-]+$") then
+			return false, "Failed to create UCI dhcp host entry", 500
+		end
+		sec = added
+	end
+
+	os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".mac=" .. mac) .. " >/dev/null 2>&1")
+	os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".ip=" .. ip) .. " >/dev/null 2>&1")
+	os.execute("uci -q delete " .. shell_quote("dhcp." .. sec .. ".ignore") .. " >/dev/null 2>&1")
+	if name ~= "" then
+		os.execute("uci set " .. shell_quote("dhcp." .. sec .. ".name=" .. name) .. " >/dev/null 2>&1")
+	else
+		os.execute("uci -q delete " .. shell_quote("dhcp." .. sec .. ".name") .. " >/dev/null 2>&1")
+	end
+
+	DHCP.remove_from_blacklist_file(target_key)
+	DHCP.mark_trusted(mac, name ~= "" and name or ip, ip)
+	if not skip_reload then DHCP.commit_and_reload() end
+	return true, { sectionId = sec, mac = mac, ip = ip, name = name ~= "" and name or nil, updated = updated }, 200
+end
+
+local function read_clients(static_by_mac)
+	if not static_by_mac then
+		_, static_by_mac = DHCP.read_hosts()
+	end
 	local raw = read_file("/tmp/dhcp.leases") or ""
 	local by_mac = {}
 	local order = {}
@@ -1096,10 +1728,46 @@ local function read_clients()
 		clients[#clients + 1] = by_mac[key]
 	end
 	local known = load_known_devices(clients)
+	local device_meta = read_json(CFG.DEVICE_META_FILE)
+	local policies = read_json(CFG.CLIENT_POLICIES_FILE)
+	if type(policies) ~= "table" then policies = {} end
 	for _, c in ipairs(clients) do
-		c.trusted = (known[c.mac] ~= nil)
+		local sl = static_by_mac[normalize_mac_key(c.mac)]
+		c.trusted = (known[c.mac] ~= nil) or (sl ~= nil)
+		if sl then
+			c.staticLease = true
+			c.staticLeaseIp = sl.ip
+			c.staticLeaseName = sl.name
+			if sl.ip == c.ip then c.leaseExpires = "Static Lease" end
+		else
+			c.staticLease = false
+		end
+		local p = policies[c.mac]
+		if type(p) == "table" then
+			c.blocked = (p.blocked == true)
+			if p.blocked == true then
+				c.blockMode = (p.blockMode == "full") and "full" or "wan"
+			end
+			if tonumber(p.limitDownKbps) and tonumber(p.limitDownKbps) > 0 then
+				c.limitDownKbps = math.floor(tonumber(p.limitDownKbps))
+			end
+			if tonumber(p.limitUpKbps) and tonumber(p.limitUpKbps) > 0 then
+				c.limitUpKbps = math.floor(tonumber(p.limitUpKbps))
+			end
+		else
+			c.blocked = false
+		end
+		if type(device_meta) == "table" then
+			local m = device_meta[c.mac]
+			if type(m) == "table" then
+				if type(m.alias) == "string" and m.alias ~= "" then c.alias = m.alias end
+				if type(m.icon) == "string" and DHCP.ALLOWED_ICONS[m.icon] then c.icon = m.icon end
+				if type(m.notes) == "string" and m.notes ~= "" then c.notes = m.notes end
+			end
+		end
 	end
 	table.sort(clients, function(a, b)
+		if a.blocked ~= b.blocked then return a.blocked end
 		if a.trusted ~= b.trusted then return not a.trusted end
 		if a.active ~= b.active then return a.active end
 		return (a.ip or "") < (b.ip or "")
@@ -2250,7 +2918,7 @@ local function read_cellular(net_dump, rates, force, mwan3_status)
 	return cell
 end
 
-local function sync_alert_cron(enabled)
+local function sync_alert_cron(enabled, interval_min)
 	os.execute("mkdir -p /etc/crontabs")
 	local cron_raw = read_file(CRONTAB_FILE) or ""
 	local kept = {}
@@ -2260,13 +2928,306 @@ local function sync_alert_cron(enabled)
 		end
 	end
 	if enabled then
-		kept[#kept + 1] = "*/5 * * * * " .. ALERT_MONITOR_BIN
+		local iv = math.floor(tonumber(interval_min) or 5)
+		if iv < 1 then iv = 1 elseif iv > 60 then iv = 60 end
+		local cron_expr = (iv == 1 and "* * * * *") or (iv == 60 and "0 * * * *") or ("*/" .. tostring(iv) .. " * * * *")
+		kept[#kept + 1] = cron_expr .. " " .. ALERT_MONITOR_BIN
 	end
-	write_file(CRONTAB_FILE, table.concat(kept, "\n") .. "\n")
-	os.execute("/etc/init.d/cron reload >/dev/null 2>&1")
+	write_file(CRONTAB_FILE, (#kept > 0 and (table.concat(kept, "\n") .. "\n") or ""))
+	os.execute("(/etc/init.d/cron reload </dev/null >/dev/null 2>&1) &")
 end
 
--- Main CGI dispatcher
+local function is_speedtest_running()
+	local pid = tonumber(trim(read_file(CFG.SPEEDTEST_LOCK_FILE) or ""))
+	if not pid or pid <= 1 then return false, nil end
+	if file_exists("/proc/" .. tostring(pid) .. "/stat") then
+		return true, pid
+	end
+	os.remove(CFG.SPEEDTEST_LOCK_FILE)
+	return false, nil
+end
+
+local function read_switch_ports()
+	local ports = {}
+	local disabled_ports = read_json(CFG.PORT_STATE_FILE)
+	if type(disabled_ports) ~= "table" then disabled_ports = {} end
+	local raw = read_file("/tmp/portstatus")
+	if raw and raw ~= "" then
+		for line in raw:gmatch("[^\r\n]+") do
+			local id_s, attr, link_s, speed_s, duplex_s = line:match("^%s*(%d+)%s+(%S+)%s+(%d+)%s+(%d+)%s+(%d+)")
+			if id_s then
+				local id = tonumber(id_s)
+				local enabled = (disabled_ports[tostring(id)] ~= true)
+				local connected = enabled and (tonumber(link_s) == 1)
+				local speed = connected and (tonumber(speed_s) or 0) or 0
+				local duplex = (tonumber(duplex_s) == 1) and "full" or "half"
+				ports[#ports + 1] = {
+					id = id,
+					label = "Port " .. tostring(id),
+					role = attr or (id == 1 and "WAN" or "LAN"),
+					connected = connected,
+					enabled = enabled,
+					speedMbps = speed,
+					duplex = connected and duplex or nil,
+				}
+			end
+		end
+	end
+
+	if #ports > 0 then
+		table.sort(ports, function(a, b) return a.id < b.id end)
+		return ports
+	end
+
+	-- Fallback via swconfig switch0 (WAN) + switch1 (LAN) if /tmp/portstatus is unavailable
+	local sw0 = run_cmd("swconfig dev switch0 show 2>/dev/null")
+	if sw0 ~= "" then
+		local wan_en = (disabled_ports["1"] ~= true)
+		local wan_up = wan_en and (sw0:match("port:1%s+link:up") ~= nil)
+		local wan_spd = tonumber(sw0:match("port:1%s+link:up%s+speed:(%d+)")) or 0
+		ports[#ports + 1] = {
+			id = 1,
+			label = "Port 1",
+			role = "WAN",
+			connected = wan_up,
+			enabled = wan_en,
+			speedMbps = wan_up and wan_spd or 0,
+			duplex = wan_up and "full" or nil,
+		}
+
+		local sw1 = run_cmd("swconfig dev switch1 show 2>/dev/null")
+		for idx = 1, 3 do
+			local pat = "port:" .. tostring(idx) .. "%s+link:(%S+)([^\r\n]*)"
+			local st, rest = sw1:match(pat)
+			local pid = idx + 1
+			local en = (disabled_ports[tostring(pid)] ~= true)
+			local up = en and (st == "up")
+			local spd = up and (tonumber((rest or ""):match("speed:(%d+)")) or 0) or 0
+			ports[#ports + 1] = {
+				id = pid,
+				label = "Port " .. tostring(pid),
+				role = "LAN",
+				connected = up,
+				enabled = en,
+				speedMbps = spd,
+				duplex = up and "full" or nil,
+			}
+		end
+		return ports
+	end
+
+	-- Fallback for x86 / direct PCIe NICs (e.g. VeloCloud Edge 510 GE1-GE4 -> eth0-eth3)
+	local wan_devs = {}
+	local net_cfg = read_file("/etc/config/network") or ""
+	local cur_sec = nil
+	for line in net_cfg:gmatch("[^\n]+") do
+		local sec = line:match("^config%s+interface%s+['\"]?([^'\"%s]+)['\"]?")
+		if sec then
+			cur_sec = sec
+		elseif cur_sec and cur_sec:match("^wan") then
+			local dev = line:match("option%s+device%s+['\"]?([^'\"%s]+)['\"]?")
+			if dev and (not wan_devs[dev] or cur_sec == "wan") then wan_devs[dev] = cur_sec end
+		end
+	end
+
+	for idx = 0, 7 do
+		local ifn = "eth" .. tostring(idx)
+		local oper = trim(read_file("/sys/class/net/" .. ifn .. "/operstate") or "")
+		if oper ~= "" then
+			local pid = idx + 1
+			local en = (disabled_ports[tostring(pid)] ~= true)
+			local carrier = trim(read_file("/sys/class/net/" .. ifn .. "/carrier") or "0")
+			local connected = en and (carrier == "1")
+			local spd = connected and (tonumber(trim(read_file("/sys/class/net/" .. ifn .. "/speed") or "0")) or 0) or 0
+			if spd < 0 then spd = 0 end
+			local dup = trim(read_file("/sys/class/net/" .. ifn .. "/duplex") or "")
+			local role = "LAN"
+			if wan_devs[ifn] then
+				role = (wan_devs[ifn] == "wan") and "WAN" or "WAN2"
+			end
+			ports[#ports + 1] = {
+				id = pid,
+				label = "GE" .. tostring(pid),
+				role = role,
+				connected = connected,
+				enabled = en,
+				speedMbps = spd,
+				duplex = (connected and (dup == "full" or dup == "half")) and dup or nil,
+			}
+		end
+	end
+	return ports
+end
+
+local function read_iface_mac(dev)
+	if type(dev) ~= "string" or not dev:match("^[%w%._%-]+$") then return nil end
+	local raw = trim(read_file("/sys/class/net/" .. dev .. "/address") or "")
+	if DHCP.is_valid_mac(raw) then return string.upper(raw) end
+	return nil
+end
+
+local function read_bridge_members(dev)
+	if type(dev) ~= "string" or not dev:match("^[%w%._%-]+$") then return {} end
+	local out = run_cmd("ls -1 /sys/class/net/" .. shell_quote(dev) .. "/brif 2>/dev/null")
+	local members = {}
+	for line in out:gmatch("[^\r\n]+") do
+		local m = trim(line)
+		if m ~= "" then members[#members + 1] = m end
+	end
+	table.sort(members)
+	return members
+end
+
+-- Overview payload builder (separate function to stay well under Lua 5.1's 60-upvalue limit)
+local function handle_overview(q)
+	local sys_info, sys_board, net_dump, mwan3_status = {}, {}, {}, nil
+	if ok_ubus and ubus then
+		local conn = ubus.connect()
+		if conn then
+			sys_info = conn:call("system", "info", {}) or {}
+			sys_board = conn:call("system", "board", {}) or {}
+			net_dump = conn:call("network.interface", "dump", {}) or {}
+			local ok_mw, mw = pcall(function() return conn:call("mwan3", "status", {}) end)
+			if ok_mw and type(mw) == "table" then mwan3_status = mw end
+			conn:close()
+		end
+	end
+
+	local loads = sys_info.load or { 0, 0, 0 }
+	local load_avg = {
+		tonumber(string.format("%.2f", (loads[1] or 0) / 65536.0)),
+		tonumber(string.format("%.2f", (loads[2] or 0) / 65536.0)),
+		tonumber(string.format("%.2f", (loads[3] or 0) / 65536.0)),
+	}
+
+	local rates = read_net_rates()
+	local ifaces = {}
+	local router_ip = "192.168.1.1"
+
+	for _, iface in ipairs(net_dump.interface or {}) do
+		if iface.interface ~= "loopback" then
+			local dev = iface.l3_device or iface.device or iface.interface
+			local ipv4_list = iface["ipv4-address"]
+			local ipv4_obj = (type(ipv4_list) == "table" and #ipv4_list > 0) and ipv4_list[1] or nil
+			local ipv4 = ipv4_obj and (tostring(ipv4_obj.address) .. "/" .. tostring(ipv4_obj.mask)) or "-"
+			if iface.interface == "lan" and ipv4_obj and ipv4_obj.address then
+				router_ip = ipv4_obj.address
+			end
+			local gw = nil
+			for _, rt in ipairs(iface.route or {}) do
+				if rt.target == "0.0.0.0" and tonumber(rt.mask) == 0 and rt.nexthop then
+					gw = tostring(rt.nexthop)
+					break
+				end
+			end
+			local r = rates[dev] or { rxMbps = 0, txMbps = 0, rxTotalGb = 0, txTotalGb = 0, rxPackets = 0, txPackets = 0 }
+			ifaces[#ifaces + 1] = {
+				id = iface.interface,
+				name = string.upper(iface.interface),
+				device = dev,
+				protocol = iface.proto or "static",
+				status = iface.up and "up" or "down",
+				ipv4 = ipv4,
+				gateway = gw,
+				rxMbps = r.rxMbps,
+				txMbps = r.txMbps,
+				rxTotalGb = r.rxTotalGb,
+				txTotalGb = r.txTotalGb,
+				rxPackets = r.rxPackets,
+				txPackets = r.txPackets,
+				uptimeSeconds = iface.uptime or 0,
+				mac = read_iface_mac(dev) or read_iface_mac(iface.device),
+				bridgeMembers = read_bridge_members(dev),
+			}
+		end
+	end
+
+	local ct_active = tonumber(trim(read_file("/proc/sys/net/netfilter/nf_conntrack_count") or "0")) or 0
+	local ct_max = tonumber(trim(read_file("/proc/sys/net/netfilter/nf_conntrack_max") or "16384")) or 16384
+	local saved_servers = read_json(SERVERS_FILE) or {}
+	local saved_cameras = read_json(CAMERAS_FILE) or {}
+	local force_probe = (q.force == "1")
+	local probed_servers, probed_cameras
+	local probe_mtime = file_mtime(PROBE_CACHE_FILE)
+	if not force_probe and probe_mtime and (os.time() - probe_mtime) < PROBE_CACHE_TTL then
+		local cached_probes = read_json(PROBE_CACHE_FILE)
+		if cached_probes and type(cached_probes.servers) == "table" and type(cached_probes.cameras) == "table" then
+			probed_servers = cached_probes.servers
+			probed_cameras = cached_probes.cameras
+		end
+	end
+	if not probed_servers or not probed_cameras then
+		probed_servers = probe_servers_parallel(saved_servers)
+		probed_cameras = probe_cameras_parallel(saved_cameras)
+		write_file(PROBE_CACHE_FILE, fix_empty_arrays(cjson.encode({
+			servers = probed_servers,
+			cameras = probed_cameras,
+		})))
+	end
+
+	local cpu_cores = read_cpu_cores()
+	local primary_temp_c, thermal_zones = read_thermals()
+	local model_name = sys_board.model or "OpenWrt Router"
+	local release = sys_board.release or {}
+
+	local static_leases, static_by_mac, ignored_hosts = DHCP.read_hosts()
+	local overview_clients = read_clients(static_by_mac)
+	local dhcp_acl, bl_by_mac = DHCP.read_access_control(overview_clients, static_leases, ignored_hosts)
+	local admin_key = dhcp_acl.adminMac and normalize_mac_key(dhcp_acl.adminMac) or ""
+	for _, c in ipairs(overview_clients) do
+		local key = normalize_mac_key(c.mac)
+		c.dhcpBlacklisted = (bl_by_mac[key] ~= nil)
+		c.isCurrentAdmin = (admin_key ~= "" and key == admin_key) or (dhcp_acl.adminIp ~= nil and c.ip == dhcp_acl.adminIp)
+	end
+
+	local payload = {
+		source = "live",
+		isp = read_isp(force_probe),
+		ispHealth = probe_isp_health(net_dump, force_probe),
+		mwan3 = read_mwan3(mwan3_status, net_dump, rates),
+		cellular = read_cellular(net_dump, rates, force_probe, mwan3_status),
+		system = {
+			hostname = sys_board.hostname or "OpenWrt",
+			model = model_name,
+			targetPlatform = release.target or "x86/64",
+			firmwareVersion = release.description or "OpenWrt",
+			kernelVersion = sys_board.kernel or run_cmd("uname -r"),
+			cpuArch = run_cmd("uname -m"),
+			cpuModel = read_cpu_model(),
+			timezone = run_cmd('date "+%Z (UTC%z)"'):gsub("(%d%d)(%d%d)%)$", "%1:%2)"),
+			localTime = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
+			uptimeSeconds = sys_info.uptime or 0,
+			temperatureC = primary_temp_c,
+			thermalZones = thermal_zones,
+			cpuUsagePercent = read_cpu_percent(),
+			cpuCores = cpu_cores,
+			loadAverage = load_avg,
+			routerIp = router_ip,
+		},
+		memory = read_memory(sys_info),
+		storage = read_storage(),
+		interfaces = ifaces,
+		switchPorts = read_switch_ports(),
+		clients = overview_clients,
+		staticLeases = static_leases,
+		dhcpAccessControl = dhcp_acl,
+		clientControlStatus = read_json(CFG.CLIENT_CONTROL_STATUS_FILE),
+		processes = read_processes(cpu_cores),
+		logs = read_logs(),
+		conntrack = {
+			active = ct_active,
+			max = ct_max,
+		},
+		luciPaths = detect_luci_paths(),
+		servers = probed_servers,
+		cameras = probed_cameras,
+	}
+
+	send_json(payload)
+end
+
+-- Main CGI dispatcher wrapped in xpcall for clean JSON 500 reporting
+local function handle_cgi_request()
 local method = os.getenv("REQUEST_METHOD") or "GET"
 if method == "OPTIONS" then
 	send_json({ ok = true })
@@ -2404,7 +3365,14 @@ if action == "export_backup" then
 	local servers = read_json(SERVERS_FILE) or {}
 	local cameras = read_json(CAMERAS_FILE) or {}
 	local alerts = read_json(ALERTS_FILE)
+	local schedules = read_json(CFG.SCHEDULES_FILE)
 	local known_devices = read_json(KNOWN_DEVICES_FILE)
+	local device_meta = read_json(CFG.DEVICE_META_FILE)
+	local client_policies = read_json(CFG.CLIENT_POLICIES_FILE)
+	local port_states = read_json(CFG.PORT_STATE_FILE)
+	local speedtest_history = read_json(CFG.SPEEDTEST_HISTORY_FILE)
+	local static_leases, _, ignored_hosts = DHCP.read_hosts()
+	local dhcp_acl = DHCP.read_access_control(nil, static_leases, ignored_hosts)
 	local router_name = "OpenWrt Router"
 	if ok_ubus and ubus then
 		local conn = ubus.connect()
@@ -2421,7 +3389,17 @@ if action == "export_backup" then
 		servers = servers,
 		cameras = cameras,
 		alerts = alerts,
+		schedules = schedules,
 		knownDevices = known_devices,
+		deviceMeta = device_meta,
+		clientPolicies = client_policies,
+		portStates = port_states,
+		speedtestHistory = speedtest_history,
+		staticLeases = static_leases,
+		dhcpAcl = {
+			mode = dhcp_acl.mode,
+			blacklist = dhcp_acl.blacklist,
+		},
 	})
 	os.exit(0)
 end
@@ -2439,6 +3417,7 @@ if action == "import_backup" then
 	end
 	os.execute("mkdir -p /etc/dashboard")
 	local restored = {}
+	local dhcp_changed = false
 	if type(parsed.servers) == "table" then
 		write_file(SERVERS_FILE, fix_empty_arrays(cjson.encode(parsed.servers)))
 		restored[#restored + 1] = "servers"
@@ -2449,16 +3428,608 @@ if action == "import_backup" then
 	end
 	if type(parsed.alerts) == "table" then
 		write_file(ALERTS_FILE, cjson.encode(parsed.alerts))
-		sync_alert_cron(parsed.alerts.enabled == true)
+		sync_alert_cron(parsed.alerts.enabled == true, parsed.alerts.checkIntervalMin)
 		restored[#restored + 1] = "alerts"
 	end
 	if type(parsed.knownDevices) == "table" then
 		write_file(KNOWN_DEVICES_FILE, cjson.encode(parsed.knownDevices))
 		restored[#restored + 1] = "knownDevices"
 	end
+	if type(parsed.deviceMeta) == "table" then
+		write_file(CFG.DEVICE_META_FILE, cjson.encode(parsed.deviceMeta))
+		restored[#restored + 1] = "deviceMeta"
+	end
+	if type(parsed.clientPolicies) == "table" then
+		write_file(CFG.CLIENT_POLICIES_FILE, cjson.encode(parsed.clientPolicies))
+		if file_exists(CFG.CLIENT_CONTROL_BIN) then
+			os.execute("lua " .. shell_quote(CFG.CLIENT_CONTROL_BIN) .. " apply </dev/null >/dev/null 2>&1")
+		end
+		restored[#restored + 1] = "clientPolicies"
+	end
+	if type(parsed.portStates) == "table" then
+		write_file(CFG.PORT_STATE_FILE, cjson.encode(parsed.portStates))
+		restored[#restored + 1] = "portStates"
+	end
+	if type(parsed.speedtestHistory) == "table" then
+		write_file(CFG.SPEEDTEST_HISTORY_FILE, fix_empty_arrays(cjson.encode(parsed.speedtestHistory)))
+		restored[#restored + 1] = "speedtestHistory"
+	end
+	if type(parsed.schedules) == "table" then
+		local valid_sched = SCHED.validate(parsed.schedules)
+		if valid_sched then
+			write_file(CFG.SCHEDULES_FILE, fix_empty_arrays(cjson.encode(valid_sched)))
+			SCHED.sync_cron(valid_sched)
+			if file_exists(CFG.SCHEDULE_RUNNER_BIN) then
+				os.execute("(lua " .. shell_quote(CFG.SCHEDULE_RUNNER_BIN) .. " reconcile </dev/null >/dev/null 2>&1) &")
+			end
+			restored[#restored + 1] = "schedules"
+		end
+	end
+	if type(parsed.staticLeases) == "table" and #parsed.staticLeases > 0 then
+		local any_lease = false
+		for _, lease in ipairs(parsed.staticLeases) do
+			if type(lease) == "table" and lease.mac and lease.ip then
+				local l_ok = DHCP.upsert_static_lease(lease.mac, lease.ip, lease.name, true)
+				if l_ok then any_lease = true end
+			end
+		end
+		if any_lease then
+			dhcp_changed = true
+			restored[#restored + 1] = "staticLeases"
+		end
+	end
+	if type(parsed.dhcpAcl) == "table" then
+		local acl_mode = parsed.dhcpAcl.mode
+		if acl_mode == "disabled" or acl_mode == "blacklist" or acl_mode == "whitelist" then
+			local bl = {}
+			if type(parsed.dhcpAcl.blacklist) == "table" then
+				for _, item in ipairs(parsed.dhcpAcl.blacklist) do
+					if type(item) == "table" and item.mac and DHCP.is_valid_mac(item.mac) then
+						bl[#bl + 1] = {
+							mac = format_mac_colon(item.mac),
+							name = item.name and DHCP.sanitize_lease_name(item.name) or nil,
+							note = item.note and DHCP.sanitize_acl_note(item.note) or nil,
+							addedAt = type(item.addedAt) == "string" and item.addedAt or nil,
+						}
+					end
+				end
+			end
+			local a_ok = DHCP.sync_acl_to_uci(acl_mode, bl, true)
+			if a_ok then
+				dhcp_changed = true
+				restored[#restored + 1] = "dhcpAcl"
+			end
+		end
+	end
+	if dhcp_changed then
+		DHCP.commit_and_reload()
+	else
+		os.execute("sync")
+	end
 	os.remove(PROBE_CACHE_FILE)
-	os.execute("sync")
 	send_json({ ok = true, restored = restored })
+	os.exit(0)
+end
+
+if action == "get_schedules" then
+	local raw_sched = read_json(CFG.SCHEDULES_FILE)
+	local sched = (raw_sched and SCHED.validate(raw_sched)) or SCHED.defaults()
+	local led_out = file_exists(CFG.SCHEDULE_RUNNER_BIN) and run_cmd("lua " .. shell_quote(CFG.SCHEDULE_RUNNER_BIN) .. " led_status </dev/null 2>/dev/null") or ""
+	local ok_led, led_info = pcall(cjson.decode, led_out)
+	local led_off = (ok_led and type(led_info) == "table" and led_info.ledsOff == true) or (sched.led.manualOff == true)
+	local led_count = (ok_led and type(led_info) == "table" and tonumber(led_info.ledCount)) or 0
+	send_json({
+		schedules = sched,
+		localTime = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
+		ledOff = led_off,
+		ledCount = led_count,
+	})
+	os.exit(0)
+end
+
+if action == "save_schedules" then
+	local body = read_request_body()
+	local ok, parsed = pcall(cjson.decode, body or "")
+	if not ok or type(parsed) ~= "table" then
+		send_json({ ok = false, error = "Invalid schedules JSON" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local sched, err = SCHED.validate(parsed)
+	if not sched then
+		send_json({ ok = false, error = err }, "400 Bad Request")
+		os.exit(0)
+	end
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.SCHEDULES_FILE, fix_empty_arrays(cjson.encode(sched)))
+	SCHED.sync_cron(sched)
+	send_json({ ok = true, schedules = sched })
+	os.exit(0)
+end
+
+if action == "set_led" then
+	local body = read_request_body()
+	local ok, parsed = pcall(cjson.decode, body or "")
+	if not ok or type(parsed) ~= "table" or type(parsed.off) ~= "boolean" then
+		send_json({ ok = false, error = "Expected { off: boolean }" }, "400 Bad Request")
+		os.exit(0)
+	end
+	if not file_exists(CFG.SCHEDULE_RUNNER_BIN) then
+		send_json({
+			ok = false,
+			error = "Schedule runner (" .. CFG.SCHEDULE_RUNNER_BIN .. ") is not installed on the router.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local raw_sched = read_json(CFG.SCHEDULES_FILE)
+	local sched = (raw_sched and SCHED.validate(raw_sched)) or SCHED.defaults()
+	sched.led.manualOff = parsed.off
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.SCHEDULES_FILE, fix_empty_arrays(cjson.encode(sched)))
+	os.execute("lua " .. shell_quote(CFG.SCHEDULE_RUNNER_BIN) .. (parsed.off and " led_off" or " led_on") .. " </dev/null >/dev/null 2>&1; sync")
+	send_json({ ok = true, ledOff = parsed.off })
+	os.exit(0)
+end
+
+if action == "set_client_limit" then
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
+	if not ok or type(payload) ~= "table" or not DHCP.is_valid_mac(payload.mac) then
+		send_json({ ok = false, error = "Valid MAC address is required" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local down_kbps = math.floor(tonumber(payload.limitDownKbps) or 0)
+	local up_kbps = math.floor(tonumber(payload.limitUpKbps) or 0)
+	if down_kbps < 0 or down_kbps > 1000000 or up_kbps < 0 or up_kbps > 1000000 then
+		send_json({ ok = false, error = "Rate limit must be between 0 and 1,000,000 Kbps" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mac = format_mac_colon(payload.mac)
+	local policies = read_json(CFG.CLIENT_POLICIES_FILE)
+	if type(policies) ~= "table" then policies = {} end
+	local entry = type(policies[mac]) == "table" and policies[mac] or { mac = mac, blocked = false }
+	entry.mac = mac
+	if payload.hostname and tostring(payload.hostname) ~= "" then entry.hostname = tostring(payload.hostname) end
+	if type(payload.ip) == "string" and DHCP.ipv4_to_num(trim(payload.ip)) then entry.ip = trim(payload.ip) end
+	entry.limitDownKbps = down_kbps
+	entry.limitUpKbps = up_kbps
+	entry.updatedAt = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ")
+
+	if entry.blocked ~= true and down_kbps == 0 and up_kbps == 0 then
+		policies[mac] = nil
+	else
+		policies[mac] = entry
+	end
+
+	if not file_exists(CFG.CLIENT_CONTROL_BIN) then
+		send_json({
+			ok = false,
+			error = "Client control enforcer (" .. CFG.CLIENT_CONTROL_BIN .. ") is not installed on the router.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.CLIENT_POLICIES_FILE, cjson.encode(policies))
+	local out = run_cmd("lua " .. shell_quote(CFG.CLIENT_CONTROL_BIN) .. " apply </dev/null 2>/dev/null")
+	os.execute("sync")
+	local ok_st, ctrl_st = pcall(cjson.decode, out)
+	if (down_kbps > 0 or up_kbps > 0) and (not ok_st or type(ctrl_st) ~= "table" or ctrl_st.shaperEngine == "none" or (tonumber(ctrl_st.appliedRules) or 0) == 0) then
+		local eng = (ok_st and type(ctrl_st) == "table" and tostring(ctrl_st.shaperEngine or "none")) or "failed"
+		local rules = (ok_st and type(ctrl_st) == "table" and tonumber(ctrl_st.appliedRules)) or 0
+		send_json({
+			ok = false,
+			error = string.format(
+				"Bandwidth policy saved, but the router could not enforce it (engine=%s, rules=%d). Check that nft/tc/iptables modules are available and the device has an active IPv4.",
+				eng, rules
+			),
+			status = ok_st and ctrl_st or nil,
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+	send_json({ ok = true, mac = mac, policy = policies[mac], status = ok_st and ctrl_st or nil })
+	os.exit(0)
+end
+
+if action == "set_client_block" then
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
+	if not ok or type(payload) ~= "table" or not DHCP.is_valid_mac(payload.mac) then
+		send_json({ ok = false, error = "Valid MAC address is required" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mac = format_mac_colon(payload.mac)
+	local blocked = (payload.blocked == true)
+	local block_mode = (payload.blockMode == "full") and "full" or "wan"
+
+	if blocked then
+		local admin_ip = DHCP.get_remote_ipv4() or ""
+		local admin_mac = DHCP.resolve_mac_for_ip(admin_ip)
+		local router_ip_lan = DHCP.get_lan_subnet()
+		local target_ip = trim(tostring(payload.ip or ""))
+		if (admin_mac and normalize_mac_key(admin_mac) == normalize_mac_key(mac))
+			or (admin_ip ~= "" and target_ip ~= "" and target_ip == admin_ip)
+			or (target_ip ~= "" and target_ip == router_ip_lan) then
+			send_json({
+				ok = false,
+				error = "Self-lockout protection: cannot block your current admin device or the router gateway IP.",
+			}, "403 Forbidden")
+			os.exit(0)
+		end
+	end
+
+	local policies = read_json(CFG.CLIENT_POLICIES_FILE)
+	if type(policies) ~= "table" then policies = {} end
+	local entry = type(policies[mac]) == "table" and policies[mac] or { mac = mac, limitDownKbps = 0, limitUpKbps = 0 }
+	entry.mac = mac
+	if payload.hostname and tostring(payload.hostname) ~= "" then entry.hostname = tostring(payload.hostname) end
+	if type(payload.ip) == "string" and DHCP.ipv4_to_num(trim(payload.ip)) then entry.ip = trim(payload.ip) end
+	entry.blocked = blocked
+	entry.blockMode = blocked and block_mode or nil
+	entry.updatedAt = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ")
+
+	if not blocked and (tonumber(entry.limitDownKbps) or 0) == 0 and (tonumber(entry.limitUpKbps) or 0) == 0 then
+		policies[mac] = nil
+	else
+		policies[mac] = entry
+	end
+
+	if not file_exists(CFG.CLIENT_CONTROL_BIN) then
+		send_json({
+			ok = false,
+			error = "Client control enforcer (" .. CFG.CLIENT_CONTROL_BIN .. ") is not installed on the router.",
+		}, "500 Internal Server Error")
+		os.exit(0)
+	end
+
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.CLIENT_POLICIES_FILE, cjson.encode(policies))
+	local out = run_cmd("lua " .. shell_quote(CFG.CLIENT_CONTROL_BIN) .. " apply </dev/null 2>/dev/null")
+	os.execute("sync")
+	local ok_st, ctrl_st = pcall(cjson.decode, out)
+	if blocked and (not ok_st or type(ctrl_st) ~= "table") then
+		send_json({ ok = false, error = "Block policy saved, but router enforcer failed to apply firewall rules." }, "500 Internal Server Error")
+		os.exit(0)
+	end
+	send_json({ ok = true, mac = mac, policy = policies[mac], status = ok_st and ctrl_st or nil })
+	os.exit(0)
+end
+
+if action == "bind_static_lease" then
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
+	if not ok or type(payload) ~= "table" then
+		send_json({ ok = false, error = "Invalid JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local u_ok, res_or_err, code = DHCP.upsert_static_lease(payload.mac, payload.ip, payload.name, false)
+	if not u_ok then
+		local status = code == 409 and "409 Conflict" or (code == 500 and "500 Internal Server Error" or "400 Bad Request")
+		send_json({ ok = false, error = res_or_err }, status)
+		os.exit(0)
+	end
+	send_json({ ok = true, lease = res_or_err, updated = res_or_err.updated })
+	os.exit(0)
+end
+
+if action == "unbind_static_lease" then
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
+	if not ok or type(payload) ~= "table" then
+		send_json({ ok = false, error = "Invalid JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local leases, by_mac, ignored_hosts = DHCP.read_hosts()
+	local target = nil
+	if payload.mac and DHCP.is_valid_mac(payload.mac) then
+		target = by_mac[normalize_mac_key(payload.mac)]
+	elseif payload.sectionId and type(payload.sectionId) == "string" then
+		for _, l in ipairs(leases) do
+			if l.sectionId == payload.sectionId then target = l; break end
+		end
+	end
+	if not target or not target.sectionId or not target.sectionId:match("^[%w_@%[%]%-]+$") then
+		send_json({ ok = false, error = "Static lease entry not found" }, "404 Not Found")
+		os.exit(0)
+	end
+	local acl = DHCP.read_access_control(nil, leases, ignored_hosts)
+	if acl.mode == "whitelist" and acl.adminMac and normalize_mac_key(acl.adminMac) == normalize_mac_key(target.mac) then
+		send_json({ ok = false, error = "Cannot remove the current admin device from the Whitelist while Whitelist mode is active." }, "403 Forbidden")
+		os.exit(0)
+	end
+	os.execute("uci delete " .. shell_quote("dhcp." .. target.sectionId) .. " >/dev/null 2>&1")
+	DHCP.commit_and_reload()
+	send_json({ ok = true, mac = target.mac, sectionId = target.sectionId })
+	os.exit(0)
+end
+
+if action == "set_dhcp_acl_mode" then
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
+	if not ok or type(payload) ~= "table" then
+		send_json({ ok = false, error = "Invalid JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mode = payload.mode
+	if mode ~= "disabled" and mode ~= "blacklist" and mode ~= "whitelist" then
+		send_json({ ok = false, error = "Mode must be disabled, blacklist, or whitelist" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local static_leases, static_by_mac, ignored_hosts = DHCP.read_hosts()
+	local clients = read_clients(static_by_mac)
+	local acl = DHCP.read_access_control(clients, static_leases, ignored_hosts)
+	local auto_whitelisted = false
+
+	if mode == "whitelist" then
+		local admin_ip = acl.adminIp
+		local admin_mac = acl.adminMac
+		local admin_key = admin_mac and normalize_mac_key(admin_mac) or ""
+		if admin_key ~= "" and not static_by_mac[admin_key] then
+			if payload.autoWhitelistAdmin and admin_ip then
+				local admin_name = ""
+				for _, c in ipairs(clients) do
+					if normalize_mac_key(c.mac) == admin_key and c.hostname and c.hostname ~= c.ip then
+						admin_name = c.hostname; break
+					end
+				end
+				local w_ok, w_err = DHCP.upsert_static_lease(admin_mac, admin_ip, admin_name, true)
+				if not w_ok then
+					send_json({ ok = false, error = "Failed to auto-whitelist current admin device: " .. tostring(w_err) }, "400 Bad Request")
+					os.exit(0)
+				end
+				auto_whitelisted = true
+				static_leases, static_by_mac, ignored_hosts = DHCP.read_hosts()
+				acl = DHCP.read_access_control(clients, static_leases, ignored_hosts)
+			elseif not payload.force then
+				send_json({ ok = false, error = "Current admin device (" .. tostring(admin_ip or admin_mac) .. ") is not whitelisted yet. Enable auto-whitelist or pin this device first to prevent lockout." }, "403 Forbidden")
+				os.exit(0)
+			end
+		end
+		if #static_leases == 0 and not payload.force then
+			send_json({ ok = false, error = "At least one whitelisted (static DHCP) device is required before enabling Whitelist mode." }, "400 Bad Request")
+			os.exit(0)
+		end
+	end
+
+	local s_ok, s_err = DHCP.sync_acl_to_uci(mode, acl.blacklist, false)
+	if not s_ok then
+		send_json({ ok = false, error = s_err or "Failed to update DHCP access control" }, "500 Internal Server Error")
+		os.exit(0)
+	end
+	send_json({ ok = true, mode = mode, autoWhitelistedAdmin = auto_whitelisted })
+	os.exit(0)
+end
+
+if action == "add_dhcp_blacklist" then
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
+	if not ok or type(payload) ~= "table" or not DHCP.is_valid_mac(payload.mac) then
+		send_json({ ok = false, error = "Invalid MAC address format (expected AA:BB:CC:DD:EE:FF)" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mac = format_mac_colon(payload.mac)
+	local target_key = normalize_mac_key(mac)
+	local static_leases, static_by_mac, ignored_hosts = DHCP.read_hosts()
+	local clients = read_clients(static_by_mac)
+	local acl = DHCP.read_access_control(clients, static_leases, ignored_hosts)
+
+	if acl.adminMac and normalize_mac_key(acl.adminMac) == target_key then
+		send_json({ ok = false, error = "Cannot blacklist the current admin device." }, "403 Forbidden")
+		os.exit(0)
+	end
+
+	local replaced_static = (static_by_mac[target_key] ~= nil)
+	local name = DHCP.sanitize_lease_name(payload.name or "")
+	local note = DHCP.sanitize_acl_note(payload.note or "")
+	local now_iso = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ")
+
+	local next_list, found = {}, false
+	for _, item in ipairs(acl.blacklist or {}) do
+		if normalize_mac_key(item.mac) == target_key then
+			next_list[#next_list + 1] = { mac = mac, name = name ~= "" and name or item.name, note = note ~= "" and note or item.note, addedAt = item.addedAt or now_iso }
+			found = true
+		else
+			next_list[#next_list + 1] = item
+		end
+	end
+	if not found then
+		next_list[#next_list + 1] = { mac = mac, name = name ~= "" and name or nil, note = note ~= "" and note or nil, addedAt = now_iso }
+	end
+
+	local next_mode = acl.mode == "disabled" and "blacklist" or acl.mode
+	local s_ok, s_err = DHCP.sync_acl_to_uci(next_mode, next_list, false)
+	if not s_ok then
+		send_json({ ok = false, error = s_err or "Failed to update DHCP blacklist" }, "500 Internal Server Error")
+		os.exit(0)
+	end
+	send_json({ ok = true, mac = mac, mode = next_mode, replacedStaticLease = replaced_static })
+	os.exit(0)
+end
+
+if action == "remove_dhcp_blacklist" then
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
+	if not ok or type(payload) ~= "table" or not DHCP.is_valid_mac(payload.mac) then
+		send_json({ ok = false, error = "Invalid MAC address format (expected AA:BB:CC:DD:EE:FF)" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mac = format_mac_colon(payload.mac)
+	local target_key = normalize_mac_key(mac)
+	local static_leases, _, ignored_hosts = DHCP.read_hosts()
+	local acl = DHCP.read_access_control(nil, static_leases, ignored_hosts)
+
+	local next_list, removed = {}, false
+	for _, item in ipairs(acl.blacklist or {}) do
+		if normalize_mac_key(item.mac) == target_key then removed = true
+		else next_list[#next_list + 1] = item end
+	end
+	if not removed then
+		send_json({ ok = false, error = "MAC address not found in DHCP blacklist" }, "404 Not Found")
+		os.exit(0)
+	end
+
+	local s_ok, s_err = DHCP.sync_acl_to_uci(acl.mode, next_list, false)
+	if not s_ok then
+		send_json({ ok = false, error = s_err or "Failed to update DHCP blacklist" }, "500 Internal Server Error")
+		os.exit(0)
+	end
+	send_json({ ok = true, mac = mac, mode = acl.mode })
+	os.exit(0)
+end
+
+if action == "whitelist_all_clients" then
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
+	if not ok or type(payload) ~= "table" then payload = {} end
+	local include_idle = (payload.includeIdle == true)
+
+	local static_leases, static_by_mac, ignored_hosts = DHCP.read_hosts()
+	local clients = read_clients(static_by_mac)
+	local acl, bl_by_mac = DHCP.read_access_control(clients, static_leases, ignored_hosts)
+	local admin_key = acl.adminMac and normalize_mac_key(acl.adminMac) or ""
+
+	local added, skipped = 0, 0
+	for _, c in ipairs(clients) do
+		local key = normalize_mac_key(c.mac)
+		local is_admin = (admin_key ~= "" and key == admin_key)
+		if key ~= "" and not static_by_mac[key] and not bl_by_mac[key] and (include_idle or c.active or is_admin) then
+			local cname = (c.hostname and c.hostname ~= c.ip) and c.hostname or ""
+			local u_ok = DHCP.upsert_static_lease(c.mac, c.ip, cname, true)
+			if u_ok then
+				added = added + 1
+				static_by_mac[key] = { mac = c.mac, ip = c.ip, name = cname }
+			else
+				skipped = skipped + 1
+			end
+		end
+	end
+	if added > 0 then DHCP.commit_and_reload() end
+	send_json({ ok = true, added = added, skipped = skipped })
+	os.exit(0)
+end
+
+if action == "set_switch_port_state" then
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
+	if not ok or type(payload) ~= "table" then
+		send_json({ ok = false, error = "Invalid JSON payload" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local port_id = tonumber(payload.portId)
+	if not port_id or port_id < 1 or port_id > 8 or math.floor(port_id) ~= port_id then
+		send_json({ ok = false, error = "Invalid switch port ID" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local enabled = (payload.enabled == true)
+	if not enabled then
+		local static_leases, static_by_mac, ignored_hosts = DHCP.read_hosts()
+		local clients = read_clients(static_by_mac)
+		local acl = DHCP.read_access_control(clients, static_leases, ignored_hosts)
+		local admin_key = acl.adminMac and normalize_mac_key(acl.adminMac) or ""
+		for _, c in ipairs(clients) do
+			local is_admin = (admin_key ~= "" and normalize_mac_key(c.mac) == admin_key) or (acl.adminIp ~= nil and c.ip == acl.adminIp)
+			if is_admin and c.connectionType == "lan" and tonumber(c.port) == port_id then
+				send_json({ ok = false, error = "Cannot disable Port " .. tostring(port_id) .. " because your current admin device is connected to it." }, "403 Forbidden")
+				os.exit(0)
+			end
+		end
+	end
+
+	local applied_method = "none"
+	if trim(run_cmd("which ssdk_sh 2>/dev/null")) ~= "" then
+		local mode_cmd = enabled and "enable" or "disable"
+		local pwr_cmd = enabled and "poweron" or "poweroff"
+		os.execute("ssdk_sh port adminMode set " .. tostring(port_id) .. " " .. mode_cmd .. " </dev/null >/dev/null 2>&1")
+		os.execute("ssdk_sh port " .. pwr_cmd .. " set " .. tostring(port_id) .. " </dev/null >/dev/null 2>&1")
+		applied_method = "ssdk_sh"
+	elseif trim(run_cmd("which swconfig 2>/dev/null")) ~= "" then
+		local sw_dev = (port_id == 1) and "switch0" or "switch1"
+		local sw_port = (port_id == 1) and 1 or (port_id - 1)
+		local dis_val = enabled and "0" or "1"
+		os.execute("swconfig dev " .. sw_dev .. " port " .. tostring(sw_port) .. " set disable " .. dis_val .. " </dev/null >/dev/null 2>&1")
+		os.execute("swconfig dev " .. sw_dev .. " set apply </dev/null >/dev/null 2>&1")
+		applied_method = "swconfig"
+	end
+
+	local netdev_candidates = (port_id == 1) and { "wan", "eth0" } or { "lan" .. tostring(port_id - 1), "eth" .. tostring(port_id - 1) }
+	for _, dev_name in ipairs(netdev_candidates) do
+		if read_file("/sys/class/net/" .. dev_name .. "/operstate") then
+			local link_state = enabled and "up" or "down"
+			os.execute("(ip link set " .. shell_quote(dev_name) .. " " .. link_state .. " || ifconfig " .. shell_quote(dev_name) .. " " .. link_state .. ") </dev/null >/dev/null 2>&1")
+			if applied_method == "none" then applied_method = "netdev:" .. dev_name end
+			break
+		end
+	end
+
+	local state_map = read_json(CFG.PORT_STATE_FILE)
+	if type(state_map) ~= "table" then state_map = {} end
+	state_map[tostring(port_id)] = enabled and nil or true
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.PORT_STATE_FILE, cjson.encode(state_map))
+	os.execute("sync")
+	send_json({ ok = true, portId = port_id, enabled = enabled, method = applied_method })
+	os.exit(0)
+end
+
+if action == "set_interface_state" then
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
+	if not ok or type(payload) ~= "table" or type(payload.id) ~= "string" then
+		send_json({ ok = false, error = "Interface id is required" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local iface_id = trim(payload.id)
+	if not iface_id:match("^[%w_%-]+$") then
+		send_json({ ok = false, error = "Invalid interface id" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local enabled = (payload.enabled == true)
+	if not enabled and (iface_id == "lan" or iface_id == "loopback") then
+		send_json({ ok = false, error = "Cannot turn off the LAN management interface." }, "403 Forbidden")
+		os.exit(0)
+	end
+	local exists = trim(run_cmd("uci -q get " .. shell_quote("network." .. iface_id) .. " 2>/dev/null"))
+	if exists == "" then
+		send_json({ ok = false, error = "Network interface '" .. iface_id .. "' not found" }, "404 Not Found")
+		os.exit(0)
+	end
+	local cmd = enabled and "ifup" or "ifdown"
+	os.execute("(" .. cmd .. " " .. shell_quote(iface_id) .. " </dev/null >/dev/null 2>&1) &")
+	send_json({ ok = true, id = iface_id, enabled = enabled })
+	os.exit(0)
+end
+
+if action == "save_device_meta" then
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
+	if not ok or type(payload) ~= "table" or type(payload.mac) ~= "string" then
+		send_json({ ok = false, error = "Valid MAC address required" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local mac = format_mac_colon(payload.mac)
+	if not mac:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
+		send_json({ ok = false, error = "Invalid MAC address format" }, "400 Bad Request")
+		os.exit(0)
+	end
+	local alias = DHCP.sanitize_meta_text(payload.alias, 48)
+	local notes = DHCP.sanitize_meta_text(payload.notes, 80)
+	local icon = (type(payload.icon) == "string" and DHCP.ALLOWED_ICONS[payload.icon]) and payload.icon or nil
+
+	local device_meta = read_json(CFG.DEVICE_META_FILE)
+	if type(device_meta) ~= "table" then device_meta = {} end
+	if payload.clear == true or (alias == "" and icon == nil and notes == "") then
+		device_meta[mac] = nil
+	else
+		device_meta[mac] = {
+			alias = alias ~= "" and alias or nil,
+			icon = icon,
+			notes = notes ~= "" and notes or nil,
+			updatedAt = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ"),
+		}
+	end
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(CFG.DEVICE_META_FILE, cjson.encode(device_meta))
+	os.execute("sync")
+	send_json({ ok = true, mac = mac, meta = device_meta[mac] })
 	os.exit(0)
 end
 
@@ -2528,6 +4099,8 @@ if action == "get_alerts" then
 	local cfg = read_json(ALERTS_FILE) or {
 		enabled = false,
 		provider = "telegram",
+		parseMode = "html",
+		checkIntervalMin = 5,
 		telegramBotToken = "",
 		telegramChatId = "",
 		telegramThreadId = "",
@@ -2542,6 +4115,8 @@ if action == "get_alerts" then
 		notifyNewDevice = true,
 		notifyIspDegraded = true,
 	}
+	if cfg.parseMode == nil then cfg.parseMode = "html" end
+	if cfg.checkIntervalMin == nil then cfg.checkIntervalMin = 5 end
 	if cfg.notifyNewDevice == nil then cfg.notifyNewDevice = true end
 	if cfg.notifyIspDegraded == nil then cfg.notifyIspDegraded = true end
 	if cfg.packetLossThreshold == nil then cfg.packetLossThreshold = 20 end
@@ -2557,9 +4132,12 @@ if action == "save_alerts" then
 		send_json({ ok = false, error = "Invalid alert config JSON" }, "400 Bad Request")
 		os.exit(0)
 	end
+	local iv = math.floor(tonumber(parsed.checkIntervalMin) or 5)
+	if iv < 1 then iv = 1 elseif iv > 60 then iv = 60 end
+	parsed.checkIntervalMin = iv
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(ALERTS_FILE, cjson.encode(parsed))
-	sync_alert_cron(parsed.enabled == true)
+	sync_alert_cron(parsed.enabled == true, iv)
 	os.execute("sync")
 	send_json({ ok = true })
 	os.exit(0)
@@ -2570,13 +4148,190 @@ if action == "test_alert" then
 		send_json({ ok = false, message = "Alert monitor binary not installed at " .. ALERT_MONITOR_BIN }, "500 Internal Server Error")
 		os.exit(0)
 	end
-	local out = run_cmd(ALERT_MONITOR_BIN .. " --test 2>&1")
+	local tpl_key = q.templateKey
+	if (not tpl_key or tpl_key == "") and method == "POST" then
+		local body = read_request_body()
+		if body and body ~= "" then
+			local b_ok, parsed_body = pcall(cjson.decode, body)
+			if b_ok and type(parsed_body) == "table" and type(parsed_body.templateKey) == "string" then
+				tpl_key = parsed_body.templateKey
+			end
+		end
+	end
+	local cmd = "lua " .. shell_quote(ALERT_MONITOR_BIN) .. " --test"
+	if tpl_key and tpl_key ~= "" then
+		if not tpl_key:match("^[%w_]+$") then
+			send_json({ ok = false, message = "Invalid templateKey" }, "400 Bad Request")
+			os.exit(0)
+		end
+		cmd = cmd .. " " .. tpl_key
+	end
+	local out = run_cmd(cmd .. " </dev/null 2>&1")
 	local ok, parsed = pcall(cjson.decode, out)
 	if ok and type(parsed) == "table" then
 		send_json(parsed, parsed.ok and "200 OK" or "400 Bad Request")
 	else
 		send_json({ ok = false, message = out ~= "" and out or "Alert monitor failed" }, "500 Internal Server Error")
 	end
+	os.exit(0)
+end
+
+if action == "start_speedtest" then
+	if not file_exists(CFG.SPEEDTEST_BIN) then
+		send_json({ ok = false, error = "Speedtest runner (" .. CFG.SPEEDTEST_BIN .. ") is not installed on the router." }, "500 Internal Server Error")
+		os.exit(0)
+	end
+	if is_speedtest_running() then
+		send_json({ ok = false, status = "running", error = "A WAN speedtest is already in progress" }, "409 Conflict")
+		os.exit(0)
+	end
+	local proto = (q.protocol == "http") and "http" or "https"
+	if method == "POST" then
+		local body = read_request_body()
+		if body and body ~= "" then
+			local ok_b, parsed_b = pcall(cjson.decode, body)
+			if ok_b and type(parsed_b) == "table" and parsed_b.protocol == "http" then proto = "http" end
+		end
+	end
+	os.remove(CFG.SPEEDTEST_CANCEL_FILE)
+	write_file(CFG.SPEEDTEST_STATE_FILE, cjson.encode({
+		status = "running",
+		phase = "ping",
+		startedAt = os.time(),
+		elapsedSec = 0,
+		downloadMbps = 0,
+		uploadMbps = 0,
+		pingMs = 0,
+		jitterMs = 0,
+		server = "Cloudflare Edge",
+		protocol = proto,
+		testedAt = "",
+		error = "",
+	}))
+	os.execute("(lua " .. shell_quote(CFG.SPEEDTEST_BIN) .. " " .. proto .. " </dev/null >/dev/null 2>&1) &")
+	send_json({ ok = true, status = "running", phase = "ping", protocol = proto })
+	os.exit(0)
+end
+
+if action == "speedtest_status" then
+	local running = is_speedtest_running()
+	local st = read_json(CFG.SPEEDTEST_STATE_FILE) or {
+		status = "idle", phase = "idle", startedAt = 0, elapsedSec = 0,
+		downloadMbps = 0, uploadMbps = 0, pingMs = 0, jitterMs = 0,
+		server = "Cloudflare Edge", protocol = "https", testedAt = "", error = "",
+	}
+	if st.status == "running" then
+		local started = tonumber(st.startedAt) or os.time()
+		local elapsed = math.max(0, os.time() - started)
+		st.elapsedSec = elapsed
+		if not running and elapsed > 3 then
+			st.status = "error"
+			st.phase = "error"
+			st.error = "Speedtest runner stopped unexpectedly"
+			write_file(CFG.SPEEDTEST_STATE_FILE, cjson.encode(st))
+		end
+	end
+	local history = read_json(CFG.SPEEDTEST_HISTORY_FILE)
+	if type(history) ~= "table" then history = {} end
+	st.history = history
+	send_json(st)
+	os.exit(0)
+end
+
+if action == "cancel_speedtest" then
+	write_file(CFG.SPEEDTEST_CANCEL_FILE, "1\n")
+	local running, pid = is_speedtest_running()
+	local pids_raw = read_file("/tmp/dashboard-speedtest.pids") or ""
+	for wpid_s in pids_raw:gmatch("(%d+)") do
+		local wpid = tonumber(wpid_s)
+		if wpid and wpid > 1 then
+			os.execute(string.format("for p in /proc/[0-9]*/stat; do pp=$(awk '{print $4}' \"$p\" 2>/dev/null); if [ \"$pp\" = \"%d\" ]; then cp=${p#/proc/}; kill -TERM \"${cp%%/stat}\" 2>/dev/null; fi; done; kill -TERM %d 2>/dev/null", wpid, wpid))
+		end
+	end
+	os.remove("/tmp/dashboard-speedtest.pids")
+	if running and pid then
+		os.execute(string.format("for p in /proc/[0-9]*/stat; do pp=$(awk '{print $4}' \"$p\" 2>/dev/null); if [ \"$pp\" = \"%d\" ]; then cp=${p#/proc/}; kill -TERM \"${cp%%/stat}\" 2>/dev/null; fi; done; kill -TERM %d 2>/dev/null", pid, pid))
+	end
+	os.remove(CFG.SPEEDTEST_LOCK_FILE)
+	local st = read_json(CFG.SPEEDTEST_STATE_FILE) or {}
+	st.status = "cancelled"
+	st.phase = "cancelled"
+	st.error = ""
+	write_file(CFG.SPEEDTEST_STATE_FILE, cjson.encode(st))
+	send_json({ ok = true, status = "cancelled" })
+	os.exit(0)
+end
+
+if action == "check_update" then
+	if not file_exists(CFG.UPDATER_BIN) then
+		send_json({ ok = false, error = "Dashboard updater (" .. CFG.UPDATER_BIN .. ") is not installed on the router." }, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local force_flag = (q.force == "1") and " --force" or ""
+	local cur_arg = ""
+	if type(q.current) == "string" and q.current:match("^[vV]?%d+%.%d+%.?%d*$") then
+		cur_arg = " " .. shell_quote(q.current)
+	end
+	local out = run_cmd("lua " .. shell_quote(CFG.UPDATER_BIN) .. " check" .. force_flag .. cur_arg .. " </dev/null 2>/dev/null")
+	local ok_u, parsed_u = pcall(cjson.decode, out)
+	if ok_u and type(parsed_u) == "table" then
+		send_json(parsed_u)
+	else
+		send_json({ ok = false, error = "Failed to check latest GitHub release" }, "500 Internal Server Error")
+	end
+	os.exit(0)
+end
+
+if action == "start_update" then
+	if not file_exists(CFG.UPDATER_BIN) then
+		send_json({ ok = false, error = "Dashboard updater (" .. CFG.UPDATER_BIN .. ") is not installed on the router." }, "500 Internal Server Error")
+		os.exit(0)
+	end
+	local lock_pid = tonumber(trim(read_file(CFG.UPDATE_LOCK_FILE) or ""))
+	if lock_pid and lock_pid > 1 then
+		if file_exists("/proc/" .. tostring(lock_pid) .. "/stat") then
+			send_json({ ok = false, status = "running", error = "A dashboard upgrade is already in progress" }, "409 Conflict")
+			os.exit(0)
+		end
+		os.remove(CFG.UPDATE_LOCK_FILE)
+	end
+	local cur_arg = ""
+	local body = read_request_body()
+	if body and body ~= "" then
+		local ok_b, parsed_b = pcall(cjson.decode, body)
+		if ok_b and type(parsed_b) == "table" and type(parsed_b.currentVersion) == "string" and parsed_b.currentVersion:match("^[vV]?%d+%.%d+%.?%d*$") then
+			cur_arg = " " .. shell_quote(parsed_b.currentVersion)
+		end
+	end
+	write_file(CFG.UPDATE_STATE_FILE, cjson.encode({
+		status = "running", phase = "checking", targetVersion = "",
+		message = "Starting OTA upgrade from GitHub Releases...", error = "",
+		startedAt = os.time(), elapsedSec = 0,
+	}))
+	os.execute("(lua " .. shell_quote(CFG.UPDATER_BIN) .. " upgrade" .. cur_arg .. " </dev/null >/dev/null 2>&1) &")
+	send_json({ ok = true, status = "running", phase = "checking" })
+	os.exit(0)
+end
+
+if action == "update_status" then
+	local st = read_json(CFG.UPDATE_STATE_FILE) or {
+		status = "idle", phase = "idle", message = "", error = "", elapsedSec = 0,
+	}
+	if st.status == "running" then
+		local lock_pid = tonumber(trim(read_file(CFG.UPDATE_LOCK_FILE) or ""))
+		local alive = (lock_pid and lock_pid > 1 and file_exists("/proc/" .. tostring(lock_pid) .. "/stat")) or false
+		local started = tonumber(st.startedAt) or os.time()
+		local elapsed = math.max(0, os.time() - started)
+		st.elapsedSec = elapsed
+		if not alive and elapsed > 4 then
+			st.status = "error"
+			st.phase = "error"
+			st.error = "Dashboard updater process stopped unexpectedly"
+			st.message = st.error
+			write_file(CFG.UPDATE_STATE_FILE, cjson.encode(st))
+		end
+	end
+	send_json(st)
 	os.exit(0)
 end
 
@@ -2633,236 +4388,17 @@ if action == "save_cameras" then
 	os.exit(0)
 end
 
-local function read_switch_ports()
-	local ports = {}
-	local raw = read_file("/tmp/portstatus")
-	if raw and raw ~= "" then
-		for line in raw:gmatch("[^\r\n]+") do
-			local id_s, attr, link_s, speed_s, duplex_s = line:match("^%s*(%d+)%s+(%S+)%s+(%d+)%s+(%d+)%s+(%d+)")
-			if id_s then
-				local id = tonumber(id_s)
-				local connected = (tonumber(link_s) == 1)
-				local speed = connected and (tonumber(speed_s) or 0) or 0
-				local duplex = (tonumber(duplex_s) == 1) and "full" or "half"
-				ports[#ports + 1] = {
-					id = id,
-					label = "Port " .. tostring(id),
-					role = attr or (id == 1 and "WAN" or "LAN"),
-					connected = connected,
-					speedMbps = speed,
-					duplex = connected and duplex or nil,
-				}
-			end
-		end
-	end
-
-	if #ports > 0 then
-		table.sort(ports, function(a, b) return a.id < b.id end)
-		return ports
-	end
-
-	-- Fallback via swconfig switch0 (WAN) + switch1 (LAN) if /tmp/portstatus is unavailable
-	local sw0 = run_cmd("swconfig dev switch0 show 2>/dev/null")
-	if sw0 ~= "" then
-		local wan_up = sw0:match("port:1%s+link:up") ~= nil
-		local wan_spd = tonumber(sw0:match("port:1%s+link:up%s+speed:(%d+)")) or 0
-		ports[#ports + 1] = {
-			id = 1,
-			label = "Port 1",
-			role = "WAN",
-			connected = wan_up,
-			speedMbps = wan_up and wan_spd or 0,
-			duplex = wan_up and "full" or nil,
-		}
-
-		local sw1 = run_cmd("swconfig dev switch1 show 2>/dev/null")
-		for idx = 1, 3 do
-			local pat = "port:" .. tostring(idx) .. "%s+link:(%S+)([^\r\n]*)"
-			local st, rest = sw1:match(pat)
-			local up = (st == "up")
-			local spd = up and (tonumber((rest or ""):match("speed:(%d+)")) or 0) or 0
-			ports[#ports + 1] = {
-				id = idx + 1,
-				label = "Port " .. tostring(idx + 1),
-				role = "LAN",
-				connected = up,
-				speedMbps = spd,
-				duplex = up and "full" or nil,
-			}
-		end
-		return ports
-	end
-
-	-- Fallback for x86 / direct PCIe NICs (e.g. VeloCloud Edge 510 GE1-GE4 -> eth0-eth3)
-	local wan_devs = {}
-	local net_cfg = read_file("/etc/config/network") or ""
-	local cur_sec = nil
-	for line in net_cfg:gmatch("[^\n]+") do
-		local sec = line:match("^config%s+interface%s+['\"]?([^'\"%s]+)['\"]?")
-		if sec then
-			cur_sec = sec
-		elseif cur_sec and cur_sec:match("^wan") then
-			local dev = line:match("option%s+device%s+['\"]?([^'\"%s]+)['\"]?")
-			if dev and (not wan_devs[dev] or cur_sec == "wan") then wan_devs[dev] = cur_sec end
-		end
-	end
-
-	for idx = 0, 7 do
-		local ifn = "eth" .. tostring(idx)
-		local oper = trim(read_file("/sys/class/net/" .. ifn .. "/operstate") or "")
-		if oper ~= "" then
-			local carrier = trim(read_file("/sys/class/net/" .. ifn .. "/carrier") or "0")
-			local connected = (carrier == "1")
-			local spd = connected and (tonumber(trim(read_file("/sys/class/net/" .. ifn .. "/speed") or "0")) or 0) or 0
-			if spd < 0 then spd = 0 end
-			local dup = trim(read_file("/sys/class/net/" .. ifn .. "/duplex") or "")
-			local role = "LAN"
-			if wan_devs[ifn] then
-				role = (wan_devs[ifn] == "wan") and "WAN" or "WAN2"
-			end
-			ports[#ports + 1] = {
-				id = idx + 1,
-				label = "GE" .. tostring(idx + 1),
-				role = role,
-				connected = connected,
-				speedMbps = spd,
-				duplex = (connected and (dup == "full" or dup == "half")) and dup or nil,
-			}
-		end
-	end
-	return ports
+if action ~= "overview" then
+	send_json({ ok = false, error = "Unknown API action: " .. tostring(action) }, "400 Bad Request")
+	os.exit(0)
 end
 
--- Overview payload
-local sys_info, sys_board, net_dump, mwan3_status = {}, {}, {}, nil
-if ok_ubus and ubus then
-	local conn = ubus.connect()
-	if conn then
-		sys_info = conn:call("system", "info", {}) or {}
-		sys_board = conn:call("system", "board", {}) or {}
-		net_dump = conn:call("network.interface", "dump", {}) or {}
-		local ok_mw, mw = pcall(function() return conn:call("mwan3", "status", {}) end)
-		if ok_mw and type(mw) == "table" then mwan3_status = mw end
-		conn:close()
-	end
+handle_overview(q)
 end
 
-local loads = sys_info.load or { 0, 0, 0 }
-local load_avg = {
-	tonumber(string.format("%.2f", (loads[1] or 0) / 65536.0)),
-	tonumber(string.format("%.2f", (loads[2] or 0) / 65536.0)),
-	tonumber(string.format("%.2f", (loads[3] or 0) / 65536.0)),
-}
-
-local rates = read_net_rates()
-local ifaces = {}
-local router_ip = "192.168.1.1"
-
-for _, iface in ipairs(net_dump.interface or {}) do
-	if iface.interface ~= "loopback" then
-		local dev = iface.l3_device or iface.device or iface.interface
-		local ipv4_list = iface["ipv4-address"]
-		local ipv4_obj = (type(ipv4_list) == "table" and #ipv4_list > 0) and ipv4_list[1] or nil
-		local ipv4 = ipv4_obj and (tostring(ipv4_obj.address) .. "/" .. tostring(ipv4_obj.mask)) or "-"
-		if iface.interface == "lan" and ipv4_obj and ipv4_obj.address then
-			router_ip = ipv4_obj.address
-		end
-		local gw = nil
-		for _, rt in ipairs(iface.route or {}) do
-			if rt.target == "0.0.0.0" and tonumber(rt.mask) == 0 and rt.nexthop then
-				gw = tostring(rt.nexthop)
-				break
-			end
-		end
-		local r = rates[dev] or { rxMbps = 0, txMbps = 0, rxTotalGb = 0, txTotalGb = 0 }
-		ifaces[#ifaces + 1] = {
-			id = iface.interface,
-			name = string.upper(iface.interface),
-			device = dev,
-			protocol = iface.proto or "static",
-			status = iface.up and "up" or "down",
-			ipv4 = ipv4,
-			gateway = gw,
-			rxMbps = r.rxMbps,
-			txMbps = r.txMbps,
-			rxTotalGb = r.rxTotalGb,
-			txTotalGb = r.txTotalGb,
-			uptimeSeconds = iface.uptime or 0,
-		}
-	end
+local ok_cgi, err_cgi = xpcall(handle_cgi_request, function(e)
+	return tostring(e)
+end)
+if not ok_cgi then
+	send_json({ ok = false, error = "Router CGI error: " .. tostring(err_cgi) }, "500 Internal Server Error")
 end
-
-local ct_active = tonumber(trim(read_file("/proc/sys/net/netfilter/nf_conntrack_count") or "0")) or 0
-local ct_max = tonumber(trim(read_file("/proc/sys/net/netfilter/nf_conntrack_max") or "16384")) or 16384
-local saved_servers = read_json(SERVERS_FILE) or {}
-local saved_cameras = read_json(CAMERAS_FILE) or {}
-local force_probe = (q.force == "1")
-local probed_servers, probed_cameras
-local probe_mtime = file_mtime(PROBE_CACHE_FILE)
-if not force_probe and probe_mtime and (os.time() - probe_mtime) < PROBE_CACHE_TTL then
-	local cached_probes = read_json(PROBE_CACHE_FILE)
-	if cached_probes and type(cached_probes.servers) == "table" and type(cached_probes.cameras) == "table" then
-		probed_servers = cached_probes.servers
-		probed_cameras = cached_probes.cameras
-	end
-end
-if not probed_servers or not probed_cameras then
-	probed_servers = probe_servers_parallel(saved_servers)
-	probed_cameras = probe_cameras_parallel(saved_cameras)
-	write_file(PROBE_CACHE_FILE, fix_empty_arrays(cjson.encode({
-		servers = probed_servers,
-		cameras = probed_cameras,
-	})))
-end
-
-local cpu_cores = read_cpu_cores()
-local primary_temp_c, thermal_zones = read_thermals()
-
-local model_name = sys_board.model or "OpenWrt Router"
-if model_name:find("IPQ5018") and read_file("/etc/config/rg_firewall") then
-	model_name = "Ruijie RG-MA3036 (IPQ5018)"
-end
-
-local release = sys_board.release or {}
-
-local payload = {
-	source = "live",
-	isp = read_isp(force_probe),
-	ispHealth = probe_isp_health(net_dump, force_probe),
-	mwan3 = read_mwan3(mwan3_status, net_dump, rates),
-	cellular = read_cellular(net_dump, rates, force_probe, mwan3_status),
-	system = {
-		hostname = sys_board.hostname or "OpenWrt",
-		model = model_name,
-		targetPlatform = release.target or "x86/64",
-		firmwareVersion = release.description or "OpenWrt",
-		kernelVersion = sys_board.kernel or run_cmd("uname -r"),
-		cpuArch = run_cmd("uname -m"),
-		cpuModel = read_cpu_model(),
-		timezone = run_cmd('date "+%Z (UTC%z)"'):gsub("(%d%d)(%d%d)%)$", "%1:%2)"),
-		localTime = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
-		uptimeSeconds = sys_info.uptime or 0,
-		temperatureC = primary_temp_c,
-		thermalZones = thermal_zones,
-		cpuUsagePercent = read_cpu_percent(),
-		cpuCores = cpu_cores,
-		loadAverage = load_avg,
-		routerIp = router_ip,
-	},
-	memory = read_memory(sys_info),
-	storage = read_storage(),
-	interfaces = ifaces,
-	switchPorts = read_switch_ports(),
-	clients = read_clients(),
-	processes = read_processes(cpu_cores),
-	logs = read_logs(),
-	conntrack = {
-		active = ct_active,
-		max = ct_max,
-	},
-	luciPaths = detect_luci_paths(),
-	servers = probed_servers,
-	cameras = probed_cameras,
-}
-
-send_json(payload)

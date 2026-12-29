@@ -1,0 +1,493 @@
+#!/usr/bin/lua
+-- OpenWrt Dashboard OTA Self-Updater
+-- Checks GitHub Releases API for wenasong/openwrt-dashboard, downloads & verifies *-openwrt.tar.gz in /tmp (RAM),
+-- atomically installs updated dashboard + OpenWrt scripts + modern LuCI menu.d while preserving /etc/dashboard/*.json,
+-- and restarts rpcd + uhttpd cleanly.
+
+local cjson = require("cjson")
+local ok_nixio, nixio = pcall(require, "nixio")
+pcall(function() cjson.encode_empty_table_as_object(false) end)
+
+local REPO = "wenasong/openwrt-dashboard"
+local RELEASE_API_URL = "https://api.github.com/repos/" .. REPO .. "/releases/latest"
+local ALLOWED_DL_PREFIX = "https://github.com/" .. REPO .. "/releases/download/"
+
+local VERSION_FILE = "/www/dashboard/version.json"
+local CHECK_CACHE_FILE = "/tmp/dashboard-update-check.json"
+local CHECK_CACHE_TTL = 21600 -- 6 hours
+local STATE_FILE = "/tmp/dashboard-update-state.json"
+local LOCK_FILE = "/tmp/dashboard-update.lock"
+local TMP_TAR = "/tmp/dashboard-ota-update.tar.gz"
+local TMP_STAGE = "/tmp/dashboard-ota-stage"
+local PROC_PID = (ok_nixio and nixio and nixio.getpid) and tostring(nixio.getpid()) or tostring(os.time())
+
+local function trim(s)
+	if not s then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local data = f:read("*a")
+	f:close()
+	return data
+end
+
+local function write_file(path, content)
+	local tmp = path .. ".tmp." .. PROC_PID
+	local f = io.open(tmp, "w")
+	if f then
+		local ok_w = f:write(content)
+		f:close()
+		if ok_w and os.rename(tmp, path) then return true end
+		os.remove(tmp)
+	end
+	local direct = io.open(path, "w")
+	if not direct then return false end
+	direct:write(content)
+	direct:close()
+	return true
+end
+
+local function file_exists(path)
+	local f = io.open(path, "r")
+	if f then
+		f:close()
+		return true
+	end
+	return false
+end
+
+local function read_json(path)
+	local raw = read_file(path)
+	if not raw or raw == "" then return nil end
+	local ok, val = pcall(cjson.decode, raw)
+	return ok and val or nil
+end
+
+local function run_cmd(cmd)
+	local p = io.popen(cmd, "r")
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return trim(out)
+end
+
+local function cmd_ok(cmd)
+	local rc = os.execute(cmd .. " </dev/null >/dev/null 2>&1")
+	return (rc == 0 or rc == true)
+end
+
+local function shell_quote(s)
+	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function get_self_pid()
+	local stat = read_file("/proc/self/stat")
+	if stat then
+		local pid = stat:match("^(%d+)")
+		if pid then return tonumber(pid) end
+	end
+	return nil
+end
+
+local function is_pid_alive(pid)
+	pid = tonumber(pid)
+	if not pid or pid <= 1 then return false end
+	return file_exists("/proc/" .. tostring(pid) .. "/stat")
+end
+
+local function normalize_ver(v)
+	if type(v) ~= "string" then return "0.0.0" end
+	local clean = trim(v):gsub("^[vV]", "")
+	local maj, min, pat = clean:match("^(%d+)%.(%d+)%.?(%d*)")
+	if not maj then return "0.0.0" end
+	return string.format("%d.%d.%d", tonumber(maj) or 0, tonumber(min) or 0, tonumber(pat) or 0)
+end
+
+local function is_newer_version(latest, current)
+	local l1, l2, l3 = normalize_ver(latest):match("^(%d+)%.(%d+)%.(%d+)$")
+	local c1, c2, c3 = normalize_ver(current):match("^(%d+)%.(%d+)%.(%d+)$")
+	l1, l2, l3 = tonumber(l1) or 0, tonumber(l2) or 0, tonumber(l3) or 0
+	c1, c2, c3 = tonumber(c1) or 0, tonumber(c2) or 0, tonumber(c3) or 0
+	if l1 ~= c1 then return l1 > c1 end
+	if l2 ~= c2 then return l2 > c2 end
+	return l3 > c3
+end
+
+local function get_installed_version(fallback_ver)
+	local meta = read_json(VERSION_FILE)
+	if type(meta) == "table" and type(meta.version) == "string" and meta.version ~= "" then
+		return normalize_ver(meta.version)
+	end
+	if type(fallback_ver) == "string" and fallback_ver ~= "" then
+		return normalize_ver(fallback_ver)
+	end
+	return "1.1.0"
+end
+
+local function fetch_latest_release(force_refresh, fallback_current)
+	local current_ver = get_installed_version(fallback_current)
+
+	if not force_refresh then
+		local cached = read_json(CHECK_CACHE_FILE)
+		if type(cached) == "table" and tonumber(cached.cachedAt) then
+			if (os.time() - tonumber(cached.cachedAt)) < CHECK_CACHE_TTL and cached.latestVersion then
+				cached.currentVersion = current_ver
+				cached.updateAvailable = is_newer_version(cached.latestVersion, current_ver)
+				cached.source = "router"
+				return cached, nil
+			end
+		end
+	end
+
+	if not cmd_ok("which curl") then
+		return nil, "curl is not installed on the router"
+	end
+
+	local raw = run_cmd(string.format(
+		"curl -k -sSL --connect-timeout 6 --max-time 12 -H 'Accept: application/vnd.github+json' -H 'User-Agent: openwrt-dashboard-updater' %s 2>/dev/null",
+		shell_quote(RELEASE_API_URL)
+	))
+	if raw == "" then
+		return nil, "Unable to reach GitHub Releases API (check router internet/DNS)"
+	end
+
+	local ok, rel = pcall(cjson.decode, raw)
+	if not ok or type(rel) ~= "table" then
+		return nil, "Invalid response from GitHub Releases API"
+	end
+	if not rel.tag_name then
+		-- Repository may have no published GitHub Release yet
+		local info = {
+			currentVersion = current_ver,
+			latestVersion = current_ver,
+			latestTag = "v" .. current_ver,
+			releaseName = "No published release yet",
+			publishedAt = "",
+			releaseUrl = "https://github.com/" .. REPO .. "/releases",
+			releaseNotes = "",
+			assetName = nil,
+			assetUrl = nil,
+			assetSize = 0,
+			sha256 = nil,
+			checksumsUrl = nil,
+			updateAvailable = false,
+			checkedAt = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
+			cachedAt = os.time(),
+			source = "router",
+		}
+		write_file(CHECK_CACHE_FILE, cjson.encode(info))
+		return info, nil
+	end
+
+	local latest_tag = tostring(rel.tag_name)
+	local latest_ver = normalize_ver(latest_tag)
+	local asset_name, asset_url, asset_size, sha256_hex, checksums_url = nil, nil, 0, nil, nil
+
+	if type(rel.assets) == "table" then
+		for _, a in ipairs(rel.assets) do
+			if type(a) == "table" and type(a.name) == "string" and type(a.browser_download_url) == "string" then
+				if a.name:match("%-openwrt%.tar%.gz$") then
+					asset_name = a.name
+					asset_url = a.browser_download_url
+					asset_size = tonumber(a.size) or 0
+					if type(a.digest) == "string" then
+						sha256_hex = a.digest:match("^sha256:([0-9a-fA-F]+)$")
+					end
+				elseif a.name == "SHA256SUMS.txt" then
+					checksums_url = a.browser_download_url
+				end
+			end
+		end
+	end
+
+	local notes = type(rel.body) == "string" and rel.body or ""
+	if #notes > 2400 then
+		notes = notes:sub(1, 2400) .. "\n..."
+	end
+
+	local info = {
+		currentVersion = current_ver,
+		latestVersion = latest_ver,
+		latestTag = latest_tag,
+		releaseName = tostring(rel.name or latest_tag),
+		publishedAt = tostring(rel.published_at or ""),
+		releaseUrl = tostring(rel.html_url or ("https://github.com/" .. REPO .. "/releases/tag/" .. latest_tag)),
+		releaseNotes = notes,
+		assetName = asset_name,
+		assetUrl = asset_url,
+		assetSize = asset_size,
+		sha256 = sha256_hex,
+		checksumsUrl = checksums_url,
+		updateAvailable = is_newer_version(latest_ver, current_ver),
+		checkedAt = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
+		cachedAt = os.time(),
+		source = "router",
+	}
+
+	write_file(CHECK_CACHE_FILE, cjson.encode(info))
+	return info, nil
+end
+
+local function run_upgrade(fallback_current)
+	local existing_pid = tonumber(trim(read_file(LOCK_FILE) or ""))
+	local my_pid = get_self_pid()
+	if existing_pid and existing_pid ~= my_pid and is_pid_alive(existing_pid) then
+		os.exit(0)
+	end
+	if my_pid then
+		write_file(LOCK_FILE, tostring(my_pid) .. "\n")
+	end
+
+	local started_at = os.time()
+	local state = {
+		status = "running",
+		phase = "checking",
+		targetVersion = "",
+		message = "Checking latest GitHub release...",
+		error = "",
+		startedAt = started_at,
+		elapsedSec = 0,
+	}
+
+	local function save_state()
+		state.elapsedSec = math.max(0, os.time() - started_at)
+		write_file(STATE_FILE, cjson.encode(state))
+	end
+
+	local function cleanup_tmp()
+		os.execute("rm -rf " .. shell_quote(TMP_STAGE) .. " " .. shell_quote(TMP_TAR) .. " >/dev/null 2>&1")
+	end
+
+	local function fail(msg)
+		cleanup_tmp()
+		state.status = "error"
+		state.phase = "error"
+		state.error = tostring(msg or "Dashboard update failed")
+		state.message = state.error
+		save_state()
+		os.remove(LOCK_FILE)
+		os.execute("logger -t dashboard-updater " .. shell_quote("Update failed: " .. state.error) .. " 2>/dev/null")
+		os.exit(1)
+	end
+
+	save_state()
+
+	local info, err = fetch_latest_release(true, fallback_current)
+	if not info then
+		fail(err or "Failed to fetch latest release metadata")
+	end
+	if not info.assetUrl or info.assetUrl == "" then
+		fail("Latest release (" .. tostring(info.latestTag) .. ") does not include an *-openwrt.tar.gz bundle")
+	end
+	if info.assetUrl:sub(1, #ALLOWED_DL_PREFIX) ~= ALLOWED_DL_PREFIX then
+		fail("Refused download URL outside trusted GitHub repository releases (" .. REPO .. ")")
+	end
+
+	state.targetVersion = info.latestVersion
+	state.phase = "downloading"
+	state.message = "Downloading " .. tostring(info.assetName or info.latestTag) .. "..."
+	save_state()
+
+	local avail_kb = tonumber(run_cmd("df -k /overlay 2>/dev/null | awk 'END {print $(NF-2)}'")) or 99999
+	if avail_kb < 1536 then
+		fail(string.format("Insufficient /overlay free space (%d KB available, need >= 1536 KB)", avail_kb))
+	end
+
+	cleanup_tmp()
+
+	local ok_dl = cmd_ok(string.format(
+		"curl -k -fSL --connect-timeout 10 --max-time 90 -H 'User-Agent: openwrt-dashboard-updater' -o %s %s",
+		shell_quote(TMP_TAR),
+		shell_quote(info.assetUrl)
+	))
+	if not ok_dl or not file_exists(TMP_TAR) then
+		fail("Failed to download release archive from GitHub")
+	end
+
+	state.phase = "verifying"
+	state.message = "Verifying archive integrity & checksum..."
+	save_state()
+
+	if not cmd_ok("tar -tzf " .. shell_quote(TMP_TAR)) then
+		fail("Downloaded archive is corrupted (tar verification failed)")
+	end
+
+	local expected_sha = info.sha256
+	if (not expected_sha or expected_sha == "") and info.checksumsUrl and info.checksumsUrl:sub(1, #ALLOWED_DL_PREFIX) == ALLOWED_DL_PREFIX then
+		local sums = run_cmd(string.format(
+			"curl -k -fsSL --connect-timeout 6 --max-time 15 -H 'User-Agent: openwrt-dashboard-updater' %s 2>/dev/null",
+			shell_quote(info.checksumsUrl)
+		))
+		for line in sums:gmatch("[^\r\n]+") do
+			local h, fname = line:match("^([0-9a-fA-F]+)%s+%*?(.+)$")
+			if h and fname and trim(fname) == info.assetName then
+				expected_sha = string.lower(h)
+				break
+			end
+		end
+	end
+
+	if expected_sha and expected_sha ~= "" and cmd_ok("which sha256sum") then
+		local actual_sha = run_cmd("sha256sum " .. shell_quote(TMP_TAR) .. " 2>/dev/null | awk '{print $1}'")
+		if actual_sha ~= "" and string.lower(actual_sha) ~= string.lower(expected_sha) then
+			fail("SHA256 checksum mismatch (expected " .. expected_sha:sub(1, 12) .. "..., got " .. actual_sha:sub(1, 12) .. "...)")
+		end
+	end
+
+	os.execute("mkdir -p " .. shell_quote(TMP_STAGE))
+	if not cmd_ok("tar -xzf " .. shell_quote(TMP_TAR) .. " -C " .. shell_quote(TMP_STAGE)) then
+		fail("Failed to extract release archive to staging directory")
+	end
+
+	if not file_exists(TMP_STAGE .. "/www/dashboard/index.html") or not file_exists(TMP_STAGE .. "/www/cgi-bin/dashboard-api") then
+		fail("Release archive is missing required dashboard files")
+	end
+
+	state.phase = "installing"
+	state.message = "Installing dashboard v" .. info.latestVersion .. " to router flash..."
+	save_state()
+
+	local install_sh = string.format([[
+set -eu
+STAGE=%s
+mkdir -p /www/dashboard/agent /www/cgi-bin /etc/dashboard /etc/init.d /usr/sbin /usr/share/luci/menu.d /www/luci-static/resources/view/status
+
+install_file() {
+  src="$1"
+  dst="$2"
+  mode="$3"
+  [ -f "$src" ] || return 0
+  tmp_dst="${dst}.ota.$$"
+  cp -f "$src" "$tmp_dst"
+  chmod "$mode" "$tmp_dst"
+  chown root:root "$tmp_dst"
+  mv -f "$tmp_dst" "$dst"
+}
+
+rm -rf /www/dashboard/assets
+cp -r "$STAGE/www/dashboard/." /www/dashboard/
+install_file "$STAGE/www/favicon.ico" /www/favicon.ico 644
+install_file "$STAGE/www/cgi-bin/dashboard-api" /www/cgi-bin/dashboard-api 755
+install_file "$STAGE/usr/sbin/dashboard-alert-monitor" /usr/sbin/dashboard-alert-monitor 755
+install_file "$STAGE/usr/sbin/dashboard-client-control" /usr/sbin/dashboard-client-control 755
+install_file "$STAGE/usr/sbin/dashboard-speedtest" /usr/sbin/dashboard-speedtest 755
+install_file "$STAGE/usr/sbin/dashboard-schedule-runner" /usr/sbin/dashboard-schedule-runner 755
+install_file "$STAGE/usr/sbin/dashboard-updater" /usr/sbin/dashboard-updater 755
+install_file "$STAGE/etc/init.d/dashboard-client-control" /etc/init.d/dashboard-client-control 755
+install_file "$STAGE/etc/init.d/dashboard-schedules" /etc/init.d/dashboard-schedules 755
+install_file "$STAGE/etc/firewall.dashboard-clients" /etc/firewall.dashboard-clients 755
+
+# Preserve modern LuCI menu.d (order: 90) & JS view on OpenWrt 21.02-SNAPSHOT; only install legacy Lua controller when menu.d is absent
+if [ -d /usr/share/luci/menu.d ]; then
+  install_file "$STAGE/usr/share/luci/menu.d/luci-app-dashboard.json" /usr/share/luci/menu.d/luci-app-dashboard.json 644
+  install_file "$STAGE/www/luci-static/resources/view/status/dashboard.js" /www/luci-static/resources/view/status/dashboard.js 644
+else
+  mkdir -p /usr/lib/lua/luci/controller/admin /usr/lib/lua/luci/view/dashboard
+  install_file "$STAGE/usr/lib/lua/luci/controller/admin/dashboard.lua" /usr/lib/lua/luci/controller/admin/dashboard.lua 644
+  install_file "$STAGE/usr/lib/lua/luci/view/dashboard/overview.htm" /usr/lib/lua/luci/view/dashboard/overview.htm 644
+fi
+
+if [ ! -f /etc/dashboard/servers.json ] && [ -f "$STAGE/etc/dashboard/servers.json.example" ]; then
+  install_file "$STAGE/etc/dashboard/servers.json.example" /etc/dashboard/servers.json 644
+fi
+
+for f in /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc; do
+  [ -f "$f" ] && chmod +x "$f"
+done
+
+chown -R root:root /www/dashboard /etc/dashboard
+
+[ -x /etc/init.d/dashboard-client-control ] && /etc/init.d/dashboard-client-control enable >/dev/null 2>&1 || true
+[ -x /etc/init.d/dashboard-schedules ] && /etc/init.d/dashboard-schedules enable >/dev/null 2>&1 || true
+
+if [ -x /etc/firewall.dashboard-clients ] && ! uci -q show firewall | grep -q "firewall.dashboard-clients"; then
+  uci set firewall.dashboard_clients=include
+  uci set firewall.dashboard_clients.path="/etc/firewall.dashboard-clients"
+  uci set firewall.dashboard_clients.reload="1"
+  uci commit firewall >/dev/null 2>&1 || true
+fi
+
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/
+sync
+]], shell_quote(TMP_STAGE))
+
+	if not cmd_ok("sh -c " .. shell_quote(install_sh)) then
+		fail("Failed while installing extracted dashboard files")
+	end
+
+	if not file_exists(VERSION_FILE) then
+		write_file(VERSION_FILE, cjson.encode({
+			version = info.latestVersion,
+			tag = info.latestTag,
+			installedAt = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
+		}))
+	end
+
+	info.currentVersion = info.latestVersion
+	info.updateAvailable = false
+	info.cachedAt = os.time()
+	write_file(CHECK_CACHE_FILE, cjson.encode(info))
+
+	cleanup_tmp()
+
+	state.phase = "restarting"
+	state.message = "Reloading rpcd & uhttpd web server..."
+	save_state()
+
+	state.status = "done"
+	state.phase = "done"
+	state.message = "Successfully upgraded to v" .. info.latestVersion .. ". Reloading dashboard..."
+	state.finishedAt = run_cmd('date "+%Y-%m-%d %H:%M:%S"')
+	save_state()
+
+	os.remove(LOCK_FILE)
+	os.execute("logger -t dashboard-updater " .. shell_quote("Upgraded dashboard to v" .. info.latestVersion) .. " 2>/dev/null")
+
+	os.execute("(sleep 1; /etc/init.d/rpcd restart; /etc/init.d/uhttpd restart) </dev/null >/dev/null 2>&1 &")
+end
+
+local cmd = arg[1] or "check"
+if cmd == "check" then
+	local force = false
+	local fallback_ver = nil
+	for i = 2, #arg do
+		if arg[i] == "--force" then
+			force = true
+		elseif arg[i] and not arg[i]:match("^%-") then
+			fallback_ver = arg[i]
+		end
+	end
+	local info, err = fetch_latest_release(force, fallback_ver)
+	if not info then
+		print(cjson.encode({
+			ok = false,
+			currentVersion = get_installed_version(fallback_ver),
+			latestVersion = "",
+			latestTag = "",
+			releaseName = "",
+			publishedAt = "",
+			releaseUrl = "https://github.com/" .. REPO .. "/releases",
+			updateAvailable = false,
+			error = err or "Update check failed",
+		}))
+		os.exit(0)
+	end
+	info.ok = true
+	print(cjson.encode(info))
+elseif cmd == "upgrade" then
+	run_upgrade(arg[2])
+elseif cmd == "status" then
+	local st = read_json(STATE_FILE) or {
+		status = "idle",
+		phase = "idle",
+		message = "",
+		error = "",
+	}
+	print(cjson.encode(st))
+else
+	io.stderr:write("Usage: dashboard-updater {check [--force] [current_ver]|upgrade [current_ver]|status}\n")
+	os.exit(1)
+end

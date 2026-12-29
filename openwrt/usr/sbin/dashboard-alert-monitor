@@ -1,11 +1,11 @@
 #!/usr/bin/lua
--- Ruijie RG-MA3036 Homelab Alert Monitor (Cron & Test Runner)
--- Checks router WAN/thermal, Mini Server temperature/reachability, and IP Camera status.
--- Sends alerts via Telegram, ntfy, or Discord webhook with state deduplication.
+-- OpenWrt Homelab Alert Monitor (Cron & Per-Template Test Runner)
+-- Checks Multi-WAN/thermal (thermal_zone + x86 coretemp), Mini Servers, IP Cameras, and LAN/WiFi clients.
+-- Supports provider-aware rich formatting (Telegram HTML, Discord Embeds, ntfy) and per-template customization.
 
 local cjson = require("cjson")
 local ok_ubus, ubus = pcall(require, "ubus")
-local ok_nixio_core, nixio = pcall(require, "nixio")
+local ok_nixio, nixio = pcall(require, "nixio")
 
 pcall(function() cjson.encode_empty_table_as_object(false) end)
 
@@ -19,15 +19,26 @@ local function init_rng()
 			seed = (seed + b:byte(1) + b:byte(2) * 256 + b:byte(3) * 65536) % 2147483647
 		end
 	end
-	if ok_nixio_core and nixio and nixio.getpid then
+	if ok_nixio and nixio and nixio.getpid then
 		seed = (seed + math.floor(nixio.getpid()) * 7919) % 2147483647
 	end
 	math.randomseed(math.floor(seed))
 end
 init_rng()
 
-local PROC_PID = (ok_nixio_core and nixio and nixio.getpid) and tostring(nixio.getpid()) or tostring(math.random(10000, 99999))
+local PROC_PID = (ok_nixio and nixio and nixio.getpid) and tostring(nixio.getpid()) or tostring(math.random(10000, 99999))
 local ARRAY_KEYS = { "targets", "history", "wanEvents" }
+
+local ALERTS_FILE = "/etc/dashboard/alerts.json"
+local SERVERS_FILE = "/etc/dashboard/servers.json"
+local CAMERAS_FILE = "/etc/dashboard/cameras.json"
+local KNOWN_DEVICES_FILE = "/etc/dashboard/known-devices.json"
+local DEVICE_META_FILE = "/etc/dashboard/device-meta.json"
+local WAN_EVENTS_FILE = "/etc/dashboard/wan-events.json"
+local WAN_STATE_FILE = "/tmp/dashboard-wan-state.json"
+local ISP_HEALTH_CACHE = "/tmp/dashboard-isp-health.json"
+local ISP_HISTORY_FILE = "/tmp/dashboard-isp-history.json"
+local STATE_FILE = "/tmp/dashboard-alert-state.json"
 
 local function fix_empty_arrays(encoded)
 	for _, k in ipairs(ARRAY_KEYS) do
@@ -35,16 +46,6 @@ local function fix_empty_arrays(encoded)
 	end
 	return encoded
 end
-
-local ALERTS_FILE = "/etc/dashboard/alerts.json"
-local SERVERS_FILE = "/etc/dashboard/servers.json"
-local CAMERAS_FILE = "/etc/dashboard/cameras.json"
-local KNOWN_DEVICES_FILE = "/etc/dashboard/known-devices.json"
-local WAN_EVENTS_FILE = "/etc/dashboard/wan-events.json"
-local WAN_STATE_FILE = "/tmp/dashboard-wan-state.json"
-local ISP_HEALTH_CACHE = "/tmp/dashboard-isp-health.json"
-local ISP_HISTORY_FILE = "/tmp/dashboard-isp-history.json"
-local STATE_FILE = "/tmp/dashboard-alert-state.json"
 
 local function trim(s)
 	if not s then return "" end
@@ -65,9 +66,7 @@ local function write_file(path, content)
 	if f then
 		local ok_w = f:write(content)
 		f:close()
-		if ok_w and os.rename(tmp, path) then
-			return true
-		end
+		if ok_w and os.rename(tmp, path) then return true end
 		os.remove(tmp)
 	end
 	local direct = io.open(path, "w")
@@ -96,9 +95,282 @@ local function shell_quote(s)
 	return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
-local function send_notification(cfg, title, body)
+local function escape_html(s)
+	local out = tostring(s or "")
+	out = out:gsub("&", "&amp;")
+	out = out:gsub("<", "&lt;")
+	out = out:gsub(">", "&gt;")
+	return out
+end
+
+local function template_to_discord(tpl)
+	local out = tostring(tpl or "")
+	out = out:gsub("</?b>", "**")
+	out = out:gsub("</?strong>", "**")
+	out = out:gsub("</?i>", "*")
+	out = out:gsub("</?em>", "*")
+	out = out:gsub("</?code>", "`")
+	return out
+end
+
+local function template_to_plain(tpl)
+	local out = tostring(tpl or "")
+	out = out:gsub("</?[bBiI]>", "")
+	out = out:gsub("</?strong>", "")
+	out = out:gsub("</?em>", "")
+	out = out:gsub("</?code>", "")
+	return out
+end
+
+local function render_template(tpl, vars, escape_fn)
+	return (tostring(tpl or ""):gsub("{{([%w_]+)}}", function(key)
+		local val = vars[key]
+		if val == nil then return "" end
+		val = tostring(val)
+		return escape_fn and escape_fn(val) or val
+	end))
+end
+
+local function render_for_provider(tpl, vars, provider, parse_mode)
+	if parse_mode == "plain" or provider == "ntfy" then
+		return render_template(template_to_plain(tpl), vars, nil)
+	elseif provider == "discord" then
+		return render_template(template_to_discord(tpl), vars, nil)
+	else
+		return render_template(tpl, vars, escape_html)
+	end
+end
+
+local function format_downtime(seconds)
+	local sec = tonumber(seconds) or 0
+	if sec < 60 then return "<1m" end
+	local mins = math.floor(sec / 60 + 0.5)
+	if mins < 60 then return "~" .. tostring(mins) .. "m" end
+	local hours = math.floor(mins / 60)
+	local rem_m = mins % 60
+	if hours < 24 then
+		return rem_m > 0 and string.format("%dh %dm", hours, rem_m) or string.format("%dh", hours)
+	end
+	local days = math.floor(hours / 24)
+	local rem_h = hours % 24
+	return rem_h > 0 and string.format("%dd %dh", days, rem_h) or string.format("%dd", days)
+end
+
+local function device_label(name, ip)
+	local n = trim(tostring(name or ""))
+	local addr = trim(tostring(ip or ""))
+	if n == "" or n == "*" or n == addr then
+		return addr ~= "" and addr or "Unknown Device"
+	end
+	if addr == "" then return n end
+	return n .. " (" .. addr .. ")"
+end
+
+local DEFAULT_TEMPLATES = {
+	header = {
+		enabled = true,
+		body = "<b>{{router_name}}</b> | <code>{{time}}</code>",
+	},
+	footer = {
+		enabled = false,
+		body = "-- <i>{{date}} | {{router_ip}}</i>",
+	},
+	router_temp_alert = {
+		enabled = true,
+		body = "[ALERT] <b>Router High Temperature</b>\n- {{router_name}} ({{zone}})\n- Temp: <code>{{temp}}C</code> (limit {{threshold}}C)",
+	},
+	router_temp_recovery = {
+		enabled = true,
+		body = "[OK] <b>Router Temperature Normal</b>\n- {{router_name}} ({{zone}})\n- Temp: <code>{{temp}}C</code> | Duration: {{downtime}}",
+	},
+	server_temp_alert = {
+		enabled = true,
+		body = "[ALERT] <b>Server High Temperature</b>\n- {{name}} (<code>{{ip}}</code>)\n- Temp: <code>{{temp}}C</code> (limit {{threshold}}C)",
+	},
+	server_temp_recovery = {
+		enabled = true,
+		body = "[OK] <b>Server Temperature Normal</b>\n- {{name}} (<code>{{ip}}</code>)\n- Temp: <code>{{temp}}C</code> | Duration: {{downtime}}",
+	},
+	server_offline = {
+		enabled = true,
+		body = "[ALERT] <b>Mini Server Offline</b>\n- {{name}} (<code>{{ip}}</code>)",
+	},
+	server_online = {
+		enabled = true,
+		body = "[OK] <b>Mini Server Back Online</b>\n- {{name}} (<code>{{ip}}</code>)\n- Latency: <code>{{latency}}ms</code> | Downtime: {{downtime}}",
+	},
+	camera_offline = {
+		enabled = true,
+		body = "[ALERT] <b>IP Camera Offline</b>\n- {{name}} (<code>{{ip}}</code>)\n- Location: {{location}} | RTSP: {{rtsp_status}}",
+	},
+	camera_online = {
+		enabled = true,
+		body = "[OK] <b>IP Camera Back Online</b>\n- {{name}} (<code>{{ip}}</code>)\n- Latency: <code>{{latency}}ms</code> | Downtime: {{downtime}}",
+	},
+	wan_down = {
+		enabled = true,
+		body = "[ALERT] <b>WAN Link Disconnected</b>\n- Router: {{router_name}} (<code>{{router_ip}}</code>)",
+	},
+	wan_up = {
+		enabled = true,
+		body = "[OK] <b>WAN Link Reconnected</b>\n- IP: <code>{{ip}}</code> | Downtime: {{downtime}}",
+	},
+	wan_ip_changed = {
+		enabled = true,
+		body = "[INFO] <b>WAN IP Changed</b>\n- Old: <code>{{old_ip}}</code>\n- New: <code>{{new_ip}}</code>",
+	},
+	isp_degraded = {
+		enabled = true,
+		body = "[WARN] <b>ISP Health Degraded</b>\n- Latency: <code>{{avg_ms}}ms</code> | Jitter: <code>{{jitter_ms}}ms</code>\n- Packet Loss: <code>{{loss}}%</code>",
+	},
+	isp_recovered = {
+		enabled = true,
+		body = "[OK] <b>ISP Health Recovered</b>\n- Latency: <code>{{avg_ms}}ms</code> | Loss: <code>{{loss}}%</code> | Duration: {{downtime}}",
+	},
+	unknown_device_joined = {
+		enabled = true,
+		body = "[INFO] <b>New Unknown Device</b>\n- Host: {{hostname}}\n- IP: <code>{{ip}}</code> | MAC: <code>{{mac}}</code>\n- Link: {{connection}}",
+	},
+	unknown_device_left = {
+		enabled = false,
+		body = "[INFO] <b>Unknown Device Left</b>\n- Host: {{hostname}}\n- IP: <code>{{ip}}</code> | MAC: <code>{{mac}}</code>",
+	},
+}
+
+local TEMPLATE_SEVERITY = {
+	router_temp_alert = "alert",
+	server_temp_alert = "alert",
+	server_offline = "alert",
+	camera_offline = "alert",
+	wan_down = "alert",
+	isp_degraded = "warning",
+	unknown_device_joined = "info",
+	wan_ip_changed = "info",
+	unknown_device_left = "info",
+	router_temp_recovery = "recovery",
+	server_temp_recovery = "recovery",
+	server_online = "recovery",
+	camera_online = "recovery",
+	wan_up = "recovery",
+	isp_recovered = "recovery",
+}
+
+local function hydrate_templates(cfg)
+	local user_tpls = type(cfg.templates) == "table" and cfg.templates or nil
+	local legacy_mode = (user_tpls == nil)
+	local resolved = {}
+
+	for key, def in pairs(DEFAULT_TEMPLATES) do
+		local enabled = def.enabled
+		local body = def.body
+		if legacy_mode then
+			if (key == "server_offline" or key == "server_online") and cfg.notifyOfflineServers == false then
+				enabled = false
+			elseif (key == "camera_offline" or key == "camera_online") and cfg.notifyOfflineCameras == false then
+				enabled = false
+			elseif (key == "wan_down" or key == "wan_up" or key == "wan_ip_changed") and cfg.notifyWanDown == false then
+				enabled = false
+			elseif key == "unknown_device_joined" and cfg.notifyNewDevice == false then
+				enabled = false
+			elseif (key == "isp_degraded" or key == "isp_recovered") and cfg.notifyIspDegraded == false then
+				enabled = false
+			end
+		else
+			local u = user_tpls[key]
+			if type(u) == "table" then
+				if u.enabled ~= nil then enabled = (u.enabled == true) end
+				if type(u.body) == "string" and trim(u.body) ~= "" then
+					body = u.body
+				end
+			end
+		end
+		resolved[key] = { enabled = enabled, body = body }
+	end
+
+	return resolved
+end
+
+local function read_router_identity()
+	local router_name = ""
+	local router_ip = "192.168.1.1"
+	if ok_ubus and ubus then
+		local conn = ubus.connect()
+		if conn then
+			local board = conn:call("system", "board", {})
+			if type(board) == "table" then
+				local host = trim(tostring(board.hostname or ""))
+				local model = trim(tostring(board.model or ""))
+				if host ~= "" and host ~= "OpenWrt" and host ~= "ImmortalWrt" then
+					router_name = host
+				elseif model ~= "" then
+					router_name = model
+				end
+			end
+			local lan = conn:call("network.interface.lan", "status", {})
+			if type(lan) == "table" then
+				local ips = lan["ipv4-address"]
+				if type(ips) == "table" and #ips > 0 and ips[1].address then
+					router_ip = tostring(ips[1].address)
+				end
+			end
+			conn:close()
+		end
+	end
+	if router_name == "" then
+		local h = trim(read_file("/proc/sys/kernel/hostname") or "")
+		router_name = (h ~= "") and h or "OpenWrt Router"
+	end
+	return router_name, router_ip
+end
+
+local function check_tcp_port(ip, port)
+	if not (ok_nixio and nixio and nixio.socket) then return nil end
+	local ok, res = pcall(function()
+		local sock = nixio.socket("inet", "stream")
+		if not sock then return false end
+		sock:setblocking(false)
+		local connected = sock:connect(ip, tonumber(port) or 554)
+		if connected then
+			sock:close()
+			return true
+		end
+		local fds = { { fd = sock, events = nixio.poll_flags("out") } }
+		local ready = nixio.poll(fds, 300)
+		local is_open = false
+		if ready and ready > 0 then
+			local err = sock:getopt("socket", "error")
+			is_open = (err == 0)
+		end
+		sock:close()
+		return is_open
+	end)
+	if ok then return res end
+	return nil
+end
+
+local function pick_batch_severity(severities)
+	local rank = { alert = 4, warning = 3, info = 2, recovery = 1 }
+	local best = "info"
+	local best_r = 0
+	for _, s in ipairs(severities) do
+		local r = rank[s] or 0
+		if r > best_r then
+			best_r = r
+			best = s
+		end
+	end
+	return best
+end
+
+local function send_notification(cfg, blocks, header_text, footer_text, severity)
 	local provider = cfg.provider or "telegram"
-	local full_msg = title .. "\n" .. body
+	local parse_mode = cfg.parseMode or "html"
+	local body_text = table.concat(blocks, "\n\n")
+	local parts = {}
+	if header_text and header_text ~= "" then parts[#parts + 1] = header_text end
+	if body_text ~= "" then parts[#parts + 1] = body_text end
+	if footer_text and footer_text ~= "" then parts[#parts + 1] = footer_text end
+	local full_msg = table.concat(parts, "\n\n")
 	local cmd
 
 	if provider == "telegram" then
@@ -110,6 +382,9 @@ local function send_notification(cfg, title, body)
 		end
 		local url = "https://api.telegram.org/bot" .. token .. "/sendMessage"
 		local body_tbl = { chat_id = chat_id, text = full_msg }
+		if parse_mode ~= "plain" then
+			body_tbl.parse_mode = "HTML"
+		end
 		if thread_id and thread_id > 0 then
 			body_tbl.message_thread_id = math.floor(thread_id)
 		end
@@ -122,20 +397,43 @@ local function send_notification(cfg, title, body)
 	elseif provider == "discord" then
 		local url = trim(cfg.webhookUrl or "")
 		if url == "" then return false, "Discord webhook URL is required" end
-		local payload = cjson.encode({ content = "**" .. title .. "**\n" .. body })
+		local colors = { alert = 15680580, warning = 16096779, recovery = 1096065, info = 959977 }
+		local payload_tbl
+		if parse_mode == "plain" then
+			payload_tbl = { content = full_msg:sub(1, 1950) }
+		else
+			local embed = {
+				title = (header_text and header_text ~= "") and template_to_plain(header_text:gsub("%*%*", ""):gsub("`", "")) or "OpenWrt Monitor",
+				description = body_text:sub(1, 4000),
+				color = colors[severity] or 959977,
+			}
+			if footer_text and footer_text ~= "" then
+				embed.footer = { text = footer_text:gsub("%*", ""):gsub("`", "") }
+			end
+			payload_tbl = { embeds = { embed } }
+		end
+		local payload = cjson.encode(payload_tbl)
 		cmd = string.format(
 			"curl -ksS --connect-timeout 5 --max-time 10 -H 'Content-Type: application/json' -d %s %s 2>&1",
 			shell_quote(payload),
 			shell_quote(url)
 		)
 	else
-		-- ntfy / generic HTTP POST
 		local url = trim(cfg.webhookUrl or "")
 		if url == "" then return false, "ntfy / webhook URL is required" end
+		local ntfy_title = (header_text and header_text ~= "") and header_text or "OpenWrt Monitor"
+		local ntfy_prio = severity == "alert" and "high" or (severity == "warning" and "default" or "low")
+		local ntfy_tags = severity == "alert" and "rotating_light" or (severity == "warning" and "warning" or (severity == "recovery" and "white_check_mark" or "satellite"))
+		local ntfy_body = body_text
+		if footer_text and footer_text ~= "" then
+			ntfy_body = ntfy_body .. "\n\n" .. footer_text
+		end
 		cmd = string.format(
-			"curl -ksS --connect-timeout 5 --max-time 10 -H %s -d %s %s 2>&1",
-			shell_quote("Title: " .. title),
-			shell_quote(body),
+			"curl -ksS --connect-timeout 5 --max-time 10 -H %s -H %s -H %s -d %s %s 2>&1",
+			shell_quote("Title: " .. ntfy_title),
+			shell_quote("Priority: " .. ntfy_prio),
+			shell_quote("Tags: " .. ntfy_tags),
+			shell_quote(ntfy_body),
 			shell_quote(url)
 		)
 	end
@@ -156,15 +454,88 @@ if not cfg then
 	os.exit(0)
 end
 
+local templates = hydrate_templates(cfg)
+local provider = cfg.provider or "telegram"
+local parse_mode = cfg.parseMode or "html"
+local router_name, router_ip = read_router_identity()
+local now_ts = os.time()
+local now_time = run_cmd('date "+%H:%M"')
+local now_date = run_cmd('date "+%Y-%m-%d"')
+local now_str = run_cmd('date "+%Y-%m-%d %H:%M:%S"')
+
+local global_vars = {
+	router_name = router_name,
+	router_ip = router_ip,
+	time = now_time,
+	date = now_date,
+}
+
+local function merge_vars(extra)
+	local out = {}
+	for k, v in pairs(global_vars) do out[k] = v end
+	for k, v in pairs(extra or {}) do out[k] = v end
+	return out
+end
+
+-- Handle --test [optional_template_key]
 if arg[1] == "--test" then
-	local host = trim(read_file("/proc/sys/kernel/hostname") or "OpenWrt")
-	local ok, msg = send_notification(
-		cfg,
-		"[Test] " .. host .. " OpenWrt Dashboard",
-		"Alert webhook is working properly from " .. host .. " at " .. run_cmd('date "+%Y-%m-%d %H:%M:%S"')
-	)
-	print(cjson.encode({ ok = ok, message = msg }))
-	os.exit(ok and 0 or 1)
+	local tpl_key = arg[2]
+	local sample_vars = merge_vars({
+		name = "Homelab Node",
+		hostname = "pixel-phone",
+		ip = "192.168.1.111",
+		mac = "AA:BB:CC:DD:EE:FF",
+		location = "Front Porch",
+		latency = "1.4",
+		rtsp_status = "closed",
+		downtime = "~5m",
+		temp = "76",
+		threshold = tostring(tonumber(cfg.tempThresholdC) or 75),
+		zone = "coretemp",
+		connection = "WiFi 5G | Home-5G (-54 dBm)",
+		band = "5G",
+		ssid = "Home-5G",
+		rssi = "-54",
+		port = "2",
+		old_ip = "203.0.113.10",
+		new_ip = "203.0.113.42",
+		avg_ms = "142.5",
+		jitter_ms = "28.3",
+		loss = "25",
+	})
+
+	local header_txt = templates.header.enabled and render_for_provider(templates.header.body, sample_vars, provider, parse_mode) or ""
+	local footer_txt = templates.footer.enabled and render_for_provider(templates.footer.body, sample_vars, provider, parse_mode) or ""
+
+	if tpl_key and tpl_key ~= "" then
+		local t = templates[tpl_key]
+		if not t then
+			print(cjson.encode({ ok = false, message = "Unknown template key: " .. tostring(tpl_key) }))
+			os.exit(1)
+		end
+		local rendered = render_for_provider(t.body, sample_vars, provider, parse_mode)
+		local sev = TEMPLATE_SEVERITY[tpl_key] or "info"
+		local ok, msg
+		if tpl_key == "header" then
+			ok, msg = send_notification(cfg, { rendered, "(Template test: header)" }, "", "", "info")
+		elseif tpl_key == "footer" then
+			ok, msg = send_notification(cfg, { "(Template test: footer)", rendered }, header_txt, "", "info")
+		else
+			ok, msg = send_notification(cfg, { rendered }, header_txt, footer_txt, sev)
+		end
+		print(cjson.encode({ ok = ok, message = msg }))
+		os.exit(ok and 0 or 1)
+	else
+		local test_body = render_for_provider(
+			"[OK] <b>Alert Pipeline Test OK</b>\n- Router: {{router_name}} (<code>{{router_ip}}</code>)\n- Time: <code>{{date}} {{time}}</code>",
+			sample_vars,
+			provider,
+			parse_mode
+		)
+		local ok, msg = send_notification(cfg, { test_body }, header_txt, footer_txt, "recovery")
+		print(cjson.encode({ ok = ok, message = msg }))
+		os.exit(ok and 0 or 1)
+	end
 end
 
 if not cfg.enabled then
@@ -173,27 +544,48 @@ end
 
 local prev_state = read_json(STATE_FILE) or {}
 local curr_state = {}
-local new_alerts = {}
-local recovered = {}
+local rendered_blocks = {}
+local batch_severities = {}
 
-local function flag_issue(key, desc)
-	curr_state[key] = desc
-	if not prev_state[key] then
-		new_alerts[#new_alerts + 1] = "[ALERT] " .. desc
+local function emit_template(tpl_key, vars)
+	local t = templates[tpl_key]
+	if not t or not t.enabled then return end
+	local rendered = render_for_provider(t.body, merge_vars(vars), provider, parse_mode)
+	if trim(rendered) ~= "" then
+		rendered_blocks[#rendered_blocks + 1] = rendered
+		batch_severities[#batch_severities + 1] = TEMPLATE_SEVERITY[tpl_key] or "info"
+	end
+end
+
+local function flag_issue(state_key, alert_tpl, recovery_tpl, vars)
+	local prev = prev_state[state_key]
+	local triggered_at = (type(prev) == "table" and tonumber(prev.triggeredAt)) or now_ts
+	curr_state[state_key] = {
+		triggeredAt = triggered_at,
+		recoveryTpl = recovery_tpl,
+		vars = vars,
+	}
+	if not prev then
+		emit_template(alert_tpl, vars)
 	end
 end
 
 -- 1. Check router thermal sensor (thermal_zone0 or x86 coretemp hwmon)
-local router_host = trim(read_file("/proc/sys/kernel/hostname") or "OpenWrt")
 local router_temp_max = tonumber(cfg.routerTempThresholdC) or 82
+local temp_zone_name = "thermal_zone0"
 local raw_t = tonumber(trim(read_file("/sys/class/thermal/thermal_zone0/temp") or "0")) or 0
 if raw_t == 0 then
 	local hw_t = run_cmd("for d in /sys/class/hwmon/hwmon*; do [ \"$(cat $d/name 2>/dev/null)\" = coretemp ] && cat $d/temp*_input 2>/dev/null; done | sort -rn | head -n 1")
 	raw_t = tonumber(hw_t) or 0
+	temp_zone_name = "coretemp"
 end
 local router_temp = raw_t > 1000 and math.floor(raw_t / 1000 + 0.5) or raw_t
 if router_temp >= router_temp_max then
-	flag_issue("router_temp", string.format("Router %s overheat: %dC (>= %dC)", router_host, router_temp, router_temp_max))
+	flag_issue("router_temp", "router_temp_alert", "router_temp_recovery", {
+		temp = tostring(router_temp),
+		threshold = tostring(router_temp_max),
+		zone = temp_zone_name,
+	})
 end
 
 -- 2. Check active WAN across Multi-WAN interfaces, log 24/7 WAN events, and run ISP probe
@@ -245,12 +637,11 @@ if ok_ubus and ubus then
 	end
 end
 
--- Persist WAN up/down/IP-change events 24/7
 local prev_wan = read_json(WAN_STATE_FILE)
 local wan_events = read_json(WAN_EVENTS_FILE)
 if type(wan_events) ~= "table" then wan_events = {} end
-local now_str = run_cmd('date "+%Y-%m-%d %H:%M:%S"')
 local wan_changed = false
+local wan_ip_changed_from = nil
 
 if not prev_wan then
 	write_file(WAN_STATE_FILE, cjson.encode({ up = wan_up, ip = wan_ip, iface = wan_name }))
@@ -272,10 +663,11 @@ elseif prev_wan.up ~= wan_up then
 	})
 elseif wan_up and wan_ip ~= "" and prev_wan.ip and prev_wan.ip ~= "" and prev_wan.ip ~= wan_ip then
 	wan_changed = true
+	wan_ip_changed_from = tostring(prev_wan.ip)
 	table.insert(wan_events, 1, {
 		time = now_str,
 		event = "ip_changed",
-		detail = wan_label .. " IP changed: " .. tostring(prev_wan.ip) .. " -> " .. wan_ip,
+		detail = wan_label .. " IP changed: " .. wan_ip_changed_from .. " -> " .. wan_ip,
 	})
 end
 
@@ -286,11 +678,18 @@ if wan_changed then
 	write_file(WAN_EVENTS_FILE, fix_empty_arrays(cjson.encode(wan_events)))
 end
 
-if not wan_up and cfg.notifyWanDown ~= false then
-	flag_issue("wan_down", "All router WAN interfaces are DOWN")
+if not wan_up then
+	flag_issue("wan_down", "wan_down", "wan_up", {
+		ip = wan_ip ~= "" and wan_ip or "-",
+	})
+elseif wan_ip_changed_from then
+	emit_template("wan_ip_changed", {
+		old_ip = wan_ip_changed_from,
+		new_ip = wan_ip,
+	})
 end
 
--- 2b. Multi-target ISP Health Probe (Cloudflare, Google, ISP Gateway) & Packet Loss Alert
+-- 2b. Multi-target ISP Health Probe
 local isp_targets = {
 	{ id = "cloudflare", label = "Cloudflare DNS", host = "1.1.1.1" },
 	{ id = "google", label = "Google DNS", host = "8.8.8.8" },
@@ -301,7 +700,7 @@ else
 	isp_targets[3] = { id = "quad9", label = "Quad9 DNS", host = "9.9.9.9" }
 end
 
-local isp_tag = tostring(os.time()) .. "_" .. PROC_PID .. "_" .. tostring(math.random(1000, 9999))
+local isp_tag = tostring(now_ts) .. "_" .. PROC_PID .. "_" .. tostring(math.random(1000, 9999))
 local isp_prefix = "/tmp/cron_isp_" .. isp_tag .. "_"
 local isp_cmds = {}
 for i, t in ipairs(isp_targets) do
@@ -374,31 +773,29 @@ local isp_health_obj = {
 }
 write_file(ISP_HEALTH_CACHE, fix_empty_arrays(cjson.encode(isp_health_obj)))
 
-if wan_up and cfg.notifyIspDegraded ~= false then
+if wan_up then
 	local loss_thresh = tonumber(cfg.packetLossThreshold) or 20
 	local lat_thresh = tonumber(cfg.ispLatencyThresholdMs) or 120
-	if avg_loss >= loss_thresh then
-		flag_issue(
-			"isp_packet_loss",
-			string.format("ISP high packet loss: %d%% (>= %d%%) · Avg %.1fms · Jitter %.1fms", avg_loss, loss_thresh, avg_lat, avg_jit)
-		)
-	end
-	if alive_count > 0 and avg_lat >= lat_thresh then
-		flag_issue(
-			"isp_high_latency",
-			string.format("ISP high latency: %.1fms (>= %dms) · Loss %d%% · Jitter %.1fms", avg_lat, lat_thresh, avg_loss, avg_jit)
-		)
+	if avg_loss >= loss_thresh or (alive_count > 0 and avg_lat >= lat_thresh) then
+		flag_issue("isp_degraded", "isp_degraded", "isp_recovered", {
+			avg_ms = string.format("%.1f", avg_lat),
+			jitter_ms = string.format("%.1f", avg_jit),
+			loss = tostring(avg_loss),
+		})
 	end
 end
 
 -- 3. Check Mini Servers
 local server_temp_max = tonumber(cfg.tempThresholdC) or 75
 local servers = read_json(SERVERS_FILE) or {}
+local live_server_telemetry = {}
 for _, srv in ipairs(servers) do
 	local ip = srv.ip or ""
 	local name = srv.name or ip
 	if ip:match("^[0-9%.]+$") then
 		local online = false
+		local latency = nil
+		local live_temp = nil
 		if srv.probeMode == "agent" then
 			local port = tonumber(srv.agentPort) or 9109
 			local raw = run_cmd(string.format("curl -fsS --connect-timeout 1 --max-time 2 http://%s:%d/metrics 2>/dev/null", ip, port))
@@ -406,39 +803,80 @@ for _, srv in ipairs(servers) do
 				local ok, m = pcall(cjson.decode, raw)
 				if ok and type(m) == "table" then
 					online = true
-					local temp = tonumber(m.tempC) or 0
-					if temp >= server_temp_max then
-						flag_issue("srv_temp_" .. ip, string.format("%s (%s) high temp: %dC (>= %dC)", name, ip, temp, server_temp_max))
+					live_temp = tonumber(m.tempC)
+					latency = m.latencyMs and string.format("%.1f", tonumber(m.latencyMs)) or "1.0"
+					if live_temp and live_temp >= server_temp_max then
+						flag_issue("srv_temp_" .. ip, "server_temp_alert", "server_temp_recovery", {
+							name = name,
+							hostname = srv.hostname or name,
+							ip = ip,
+							temp = tostring(math.floor(live_temp + 0.5)),
+							threshold = tostring(server_temp_max),
+						})
 					end
 				end
 			end
 		end
 		if not online then
 			local p = run_cmd("ping -c 1 -W 1 " .. ip .. " 2>/dev/null")
-			if p:find("time=") then online = true end
+			local ms = p:match("time=([0-9%.]+)")
+			if ms then
+				online = true
+				latency = string.format("%.1f", tonumber(ms))
+			end
 		end
-		if not online and cfg.notifyOfflineServers ~= false then
-			flag_issue("srv_down_" .. ip, string.format("Mini Server %s (%s) is OFFLINE", name, ip))
+		live_server_telemetry[ip] = {
+			name = name,
+			hostname = srv.hostname or name,
+			ip = ip,
+			online = online,
+			latency = latency or "-",
+			temp = live_temp and tostring(math.floor(live_temp + 0.5)) or "normal",
+			threshold = tostring(server_temp_max),
+		}
+		if not online then
+			flag_issue("srv_down_" .. ip, "server_offline", "server_online", {
+				name = name,
+				hostname = srv.hostname or name,
+				ip = ip,
+			})
 		end
 	end
 end
 
 -- 4. Check IP Cameras
-if cfg.notifyOfflineCameras ~= false then
-	local cameras = read_json(CAMERAS_FILE) or {}
-	for _, cam in ipairs(cameras) do
-		local ip = cam.ip or ""
-		local name = cam.name or ip
-		if ip:match("^[0-9%.]+$") then
-			local p = run_cmd("ping -c 1 -W 1 " .. ip .. " 2>/dev/null")
-			if not p:find("time=") then
-				flag_issue("cam_down_" .. ip, string.format("IP Camera %s (%s) is OFFLINE", name, ip))
-			end
+local cameras = read_json(CAMERAS_FILE) or {}
+local live_camera_telemetry = {}
+for _, cam in ipairs(cameras) do
+	local ip = cam.ip or ""
+	local name = cam.name or ip
+	local loc = (cam.location and cam.location ~= "") and cam.location or "-"
+	local rtsp_port = tonumber(cam.rtspPort) or 554
+	if ip:match("^[0-9%.]+$") then
+		local p = run_cmd("ping -c 1 -W 1 " .. ip .. " 2>/dev/null")
+		local ms = p:match("time=([0-9%.]+)")
+		local online = (ms ~= nil)
+		local rtsp_open = online and check_tcp_port(ip, rtsp_port) or false
+		local rtsp_str = rtsp_open and "open" or "closed"
+		live_camera_telemetry[ip] = {
+			name = name,
+			ip = ip,
+			location = loc,
+			latency = ms and string.format("%.1f", tonumber(ms)) or "-",
+			rtsp_status = rtsp_str,
+		}
+		if not online then
+			flag_issue("cam_down_" .. ip, "camera_offline", "camera_online", {
+				name = name,
+				ip = ip,
+				location = loc,
+				rtsp_status = rtsp_str,
+			})
 		end
 	end
 end
 
--- 5. Check New / Unknown LAN & WiFi Devices (Intruder Alert)
+-- 5. Check New / Unknown LAN & WiFi Devices
 local function format_mac_colon(raw_mac)
 	if not raw_mac then return "" end
 	local clean = string.upper((raw_mac:gsub("[:%-]", "")))
@@ -452,85 +890,186 @@ local function format_mac_colon(raw_mac)
 	return string.upper(raw_mac)
 end
 
-if cfg.notifyNewDevice ~= false then
-	local current_clients = {}
-	local leases = read_file("/tmp/dhcp.leases") or ""
-	for line in leases:gmatch("[^\n]+") do
-		local _, mac, ip, host = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
-		if mac and ip then
-			local fmac = format_mac_colon(mac)
-			current_clients[fmac] = {
-				mac = fmac,
-				ip = ip,
-				hostname = (host and host ~= "*") and host or ip,
-				conn = "LAN/WiFi",
-				active = true,
-			}
-		end
+local current_clients = {}
+local leases = read_file("/tmp/dhcp.leases") or ""
+for line in leases:gmatch("[^\n]+") do
+	local _, mac, ip, host = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
+	if mac and ip then
+		local fmac = format_mac_colon(mac)
+		local clean_host = (host and host ~= "*" and host ~= ip) and host or ""
+		current_clients[fmac] = {
+			mac = fmac,
+			ip = ip,
+			hostname = clean_host,
+			connection = "LAN/WiFi",
+			band = "",
+			ssid = "",
+			rssi = "",
+			port = "",
+			active = true,
+		}
 	end
-	local laninfos = read_json("/etc/.laninfos.json")
-	if type(laninfos) == "table" then
-		for _, item in ipairs(laninfos) do
-			if type(item) == "table" and item.mac and item.ip and item.ip ~= "" then
-				local fmac = format_mac_colon(item.mac)
-				local is_wifi = (tonumber(item.connecttype) == 1)
-				local is_active = (tonumber(item.active) == 1)
-				local conn = is_wifi
-					and ("WiFi " .. tostring(item.band or "") .. (item.ssid and (" / " .. item.ssid) or "") .. (item.rssi and (" " .. tostring(item.rssi) .. "dBm") or ""))
-					or ("LAN Port " .. tostring(item.port or "?"))
-				local existing = current_clients[fmac]
-				local host = (item.hostname and item.hostname ~= "") and tostring(item.hostname) or nil
-				if existing then
-					existing.active = is_active
-					existing.conn = conn
-					if existing.hostname == existing.ip and host then existing.hostname = host end
-				else
-					current_clients[fmac] = {
-						mac = fmac,
-						ip = item.ip,
-						hostname = host or item.ip,
-						conn = conn,
-						active = is_active,
-					}
-				end
+end
+local laninfos = read_json("/etc/.laninfos.json")
+if type(laninfos) == "table" then
+	for _, item in ipairs(laninfos) do
+		if type(item) == "table" and item.mac and item.ip and item.ip ~= "" then
+			local fmac = format_mac_colon(item.mac)
+			local is_wifi = (tonumber(item.connecttype) == 1)
+			local is_active = (tonumber(item.active) == 1)
+			local band = (item.band and item.band ~= "") and tostring(item.band) or ""
+			local ssid = (item.ssid and item.ssid ~= "") and tostring(item.ssid) or ""
+			local rssi = item.rssi and tostring(item.rssi) or ""
+			local port = item.port and tostring(item.port) or ""
+			local conn
+			if is_wifi then
+				conn = "WiFi"
+				if band ~= "" then conn = conn .. " " .. band end
+				if ssid ~= "" then conn = conn .. " | " .. ssid end
+				if rssi ~= "" then conn = conn .. " (" .. rssi .. " dBm)" end
+			else
+				conn = port ~= "" and ("LAN Port " .. port) or "Wired LAN"
 			end
-		end
-	end
-
-	local known = read_json(KNOWN_DEVICES_FILE)
-	if type(known) ~= "table" then
-		-- Auto-seed known devices on first run
-		known = {}
-		local now_iso = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ")
-		for fmac, c in pairs(current_clients) do
-			known[fmac] = { mac = fmac, hostname = c.hostname, ip = c.ip, trustedAt = now_iso }
-		end
-		os.execute("mkdir -p /etc/dashboard")
-		write_file(KNOWN_DEVICES_FILE, cjson.encode(known))
-	else
-		for fmac, c in pairs(current_clients) do
-			if c.active and not known[fmac] then
-				flag_issue(
-					"new_dev_" .. fmac,
-					string.format("New/unknown device joined: %s (%s, MAC %s, %s)", c.hostname, c.ip, fmac, c.conn)
-				)
+			local item_host = (item.hostname and item.hostname ~= "" and item.hostname ~= item.ip) and tostring(item.hostname) or ""
+			local existing = current_clients[fmac]
+			if existing then
+				existing.active = is_active
+				existing.connection = conn
+				existing.band = band
+				existing.ssid = ssid
+				existing.rssi = rssi
+				existing.port = port
+				if existing.hostname == "" and item_host ~= "" then existing.hostname = item_host end
+			else
+				current_clients[fmac] = {
+					mac = fmac,
+					ip = item.ip,
+					hostname = item_host,
+					connection = conn,
+					band = band,
+					ssid = ssid,
+					rssi = rssi,
+					port = port,
+					active = is_active,
+				}
 			end
 		end
 	end
 end
 
--- Detect recovered items
-for key, old_desc in pairs(prev_state) do
-	if not curr_state[key] then
-		recovered[#recovered + 1] = "[OK] Recovered: " .. tostring(old_desc)
+local known = read_json(KNOWN_DEVICES_FILE)
+if type(known) ~= "table" then
+	known = {}
+	local now_iso = run_cmd("date -u +%Y-%m-%dT%H:%M:%SZ")
+	for fmac, c in pairs(current_clients) do
+		known[fmac] = { mac = fmac, hostname = c.hostname ~= "" and c.hostname or c.ip, ip = c.ip, trustedAt = now_iso }
+	end
+	os.execute("mkdir -p /etc/dashboard")
+	write_file(KNOWN_DEVICES_FILE, cjson.encode(known))
+else
+	local device_meta = read_json(DEVICE_META_FILE)
+	for fmac, c in pairs(current_clients) do
+		if c.active and not known[fmac] then
+			local display_host = c.hostname ~= "" and c.hostname or "Unknown"
+			local label_source = c.hostname
+			if type(device_meta) == "table" and type(device_meta[fmac]) == "table" and type(device_meta[fmac].alias) == "string" and device_meta[fmac].alias ~= "" then
+				label_source = device_meta[fmac].alias
+			end
+			flag_issue("new_dev_" .. fmac, "unknown_device_joined", "unknown_device_left", {
+				name = device_label(label_source, c.ip),
+				hostname = display_host,
+				ip = c.ip,
+				mac = fmac,
+				connection = c.connection,
+				band = c.band,
+				ssid = c.ssid,
+				rssi = c.rssi,
+				port = c.port,
+			})
+		end
+	end
+end
+
+-- 6. Detect recovered items & render recovery templates with live telemetry
+local fallback_interval_sec = (tonumber(cfg.checkIntervalMin) or 5) * 60
+for state_key, prev_entry in pairs(prev_state) do
+	if not curr_state[state_key] then
+		local triggered_at = (type(prev_entry) == "table" and tonumber(prev_entry.triggeredAt)) or (now_ts - fallback_interval_sec)
+		local downtime = format_downtime(now_ts - triggered_at)
+		local saved_vars = (type(prev_entry) == "table" and type(prev_entry.vars) == "table") and prev_entry.vars or {}
+
+		if state_key == "router_temp" then
+			emit_template("router_temp_recovery", {
+				temp = tostring(router_temp),
+				threshold = tostring(router_temp_max),
+				zone = saved_vars.zone or temp_zone_name,
+				downtime = downtime,
+			})
+		elseif state_key == "wan_down" then
+			emit_template("wan_up", {
+				ip = wan_ip ~= "" and wan_ip or "-",
+				downtime = downtime,
+			})
+		elseif state_key == "isp_degraded" or state_key == "isp_packet_loss" or state_key == "isp_high_latency" then
+			emit_template("isp_recovered", {
+				avg_ms = string.format("%.1f", avg_lat),
+				jitter_ms = string.format("%.1f", avg_jit),
+				loss = tostring(avg_loss),
+				downtime = downtime,
+			})
+		elseif state_key:match("^srv_temp_") then
+			local ip = state_key:gsub("^srv_temp_", "")
+			local live = live_server_telemetry[ip]
+			emit_template("server_temp_recovery", {
+				name = (live and live.name) or saved_vars.name or ip,
+				hostname = (live and live.hostname) or saved_vars.hostname or ip,
+				ip = ip,
+				temp = (live and live.temp) or "normal",
+				threshold = tostring(server_temp_max),
+				downtime = downtime,
+			})
+		elseif state_key:match("^srv_down_") then
+			local ip = state_key:gsub("^srv_down_", "")
+			local live = live_server_telemetry[ip]
+			emit_template("server_online", {
+				name = (live and live.name) or saved_vars.name or ip,
+				hostname = (live and live.hostname) or saved_vars.hostname or ip,
+				ip = ip,
+				latency = (live and live.latency) or "-",
+				downtime = downtime,
+			})
+		elseif state_key:match("^cam_down_") then
+			local ip = state_key:gsub("^cam_down_", "")
+			local live = live_camera_telemetry[ip]
+			emit_template("camera_online", {
+				name = (live and live.name) or saved_vars.name or ip,
+				ip = ip,
+				location = (live and live.location) or saved_vars.location or "-",
+				latency = (live and live.latency) or "-",
+				rtsp_status = (live and live.rtsp_status) or "open",
+				downtime = downtime,
+			})
+		elseif state_key:match("^new_dev_") then
+			local fmac = state_key:gsub("^new_dev_", "")
+			if not (type(known) == "table" and known[fmac]) then
+				emit_template("unknown_device_left", {
+					name = saved_vars.name or fmac,
+					hostname = saved_vars.hostname or "Unknown",
+					ip = saved_vars.ip or "-",
+					mac = fmac,
+					connection = saved_vars.connection or "LAN/WiFi",
+					downtime = downtime,
+				})
+			end
+		end
 	end
 end
 
 write_file(STATE_FILE, cjson.encode(curr_state))
 
-if #new_alerts > 0 or #recovered > 0 then
-	local lines = {}
-	for _, a in ipairs(new_alerts) do lines[#lines + 1] = a end
-	for _, r in ipairs(recovered) do lines[#lines + 1] = r end
-	send_notification(cfg, router_host .. " OpenWrt Monitor", table.concat(lines, "\n"))
+if #rendered_blocks > 0 then
+	local header_txt = templates.header.enabled and render_for_provider(templates.header.body, global_vars, provider, parse_mode) or ""
+	local footer_txt = templates.footer.enabled and render_for_provider(templates.footer.body, global_vars, provider, parse_mode) or ""
+	local sev = pick_batch_severity(batch_severities)
+	send_notification(cfg, rendered_blocks, header_txt, footer_txt, sev)
 end

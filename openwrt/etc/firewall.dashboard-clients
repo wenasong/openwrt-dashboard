@@ -1,0 +1,7 @@
+#!/bin/sh
+# OpenWrt firewall reload include hook for OpenWrt Dashboard Client Control
+# Re-applies per-client block and bandwidth shaping rules after every firewall restart.
+
+if [ -x /usr/sbin/dashboard-client-control ]; then
+	/usr/sbin/dashboard-client-control apply >/dev/null 2>&1
+fi

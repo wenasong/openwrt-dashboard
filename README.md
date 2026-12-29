@@ -123,18 +123,18 @@ Install directly to your iOS or Android home screen as a fullscreen **Progressiv
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h4>🌐 24/7 ISP Health &amp; WAN Event Logger</h4>
-      Multi-target ICMP probe (Cloudflare <code>1.1.1.1</code>, Google <code>8.8.8.8</code>, and auto-detected ISP Gateway) tracking latency, jitter, packet loss (%), rolling trend graph, and persistent WAN up/down/IP-change history.
+      <h4>🌐 Multi-WAN (<code>mwan3</code>), ISP Health &amp; Router Speedtest</h4>
+      Live Multi-WAN failover status across all uplinks (<code>GE1</code>/<code>GE2</code>/<code>Wi-Fi</code>/<code>LTE</code>) with policy share &amp; track-target health, multi-target ICMP probes, WAN event history, and on-demand router-side <strong>WAN Speedtest</strong> with gauge &amp; history.
     </td>
     <td width="50%" valign="top">
-      <h4>📶 WiFi / LAN Topology, Uptime &amp; Intruder Alert</h4>
-      Merges Ruijie's <code>/etc/.laninfos.json</code> with DHCP leases to display WiFi <code>2.4G</code>/<code>5G</code>, SSID, RSSI (<code>dBm</code>), LAN Port <code>1–4</code>, link speed, <strong>Router/WAN &amp; Client Uptime</strong>, plus trusted MAC tracking with unknown-device alerts.
+      <h4>📶 Clients, Static DHCP, MAC ACL &amp; Bandwidth Control</h4>
+      Enriches DHCP/Wi-Fi clients with SSID, band, RSSI, link rate, and uptime — plus <strong>Static DHCP Leases</strong>, <strong>MAC Whitelist/Blacklist</strong>, custom device aliases/icons, and per-client <strong>bandwidth limiting &amp; block policies</strong> via native OpenWrt <code>nftables</code>/<code>tc</code>.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h4>🖥️ Mini Servers Fleet Manager</h4>
-      Monitor LAN Linux, Armbian, or secondary OpenWrt nodes via a zero-dependency telemetry agent (<code>armlogin-agent.py</code> / <code>.uc</code>) or ICMP ping, with FLIP drag-and-drop &amp; mobile reordering, LAN client picker, and Docker container counts.
+      Monitor LAN Linux or secondary OpenWrt nodes via a zero-dependency telemetry agent (<code>armlogin-agent.py</code> / <code>.uc</code>) or ICMP ping, with guided setup, FLIP drag-and-drop reordering, LAN client picker, and Docker container counts.
     </td>
     <td width="50%" valign="top">
       <h4>📷 IP Cameras (CCTV) Monitor</h4>
@@ -143,12 +143,12 @@ Install directly to your iOS or Android home screen as a fullscreen **Progressiv
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h4>🔔 24/7 Background Webhook Alerts</h4>
-      Cron-driven Lua monitor (<code>/usr/sbin/dashboard-alert-monitor</code>) running every 5 minutes — alerts stay active even when no browser is open. Supports <strong>Telegram</strong> (including <strong>Message Thread ID</strong> for Forum Topics), <strong>ntfy</strong>, and <strong>Discord</strong>.
+      <h4>🔔 Notifications Center, Templates &amp; Schedules</h4>
+      Cron-driven monitor (<code>/usr/sbin/dashboard-alert-monitor</code>) with 17 customizable <strong>Telegram</strong>, <strong>ntfy</strong>, and <strong>Discord</strong> alert templates, live Notifications view, plus <strong>Scheduled Reboot</strong> and AP-safe <strong>Wi-Fi / LED Night Schedules</strong>.
     </td>
     <td width="50%" valign="top">
-      <h4>⚡ UX, Search, Controls &amp; PWA</h4>
-      Instant <code>Cmd/Ctrl + K</code> global search, 1-click JSON config backup/restore, confirmed <strong>Reconnect WAN</strong> &amp; <strong>Reboot Router</strong> controls, pre-compressed <code>.gz</code> assets, and fullscreen <strong>PWA</strong> mobile install.
+      <h4>⚡ UX, Search, Controls, OTA &amp; PWA</h4>
+      Instant <code>Cmd/Ctrl + K</code> global search, 1-click JSON config backup/restore, confirmed <strong>Reconnect WAN/LTE</strong> &amp; <strong>Reboot Router</strong> controls, <strong>GitHub OTA updater</strong> (<code>wenasong/openwrt-dashboard</code>), pre-compressed <code>.gz</code> assets, and fullscreen <strong>PWA</strong> mobile install.
     </td>
   </tr>
 </table>

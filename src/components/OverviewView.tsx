@@ -70,7 +70,7 @@ interface OverviewViewProps {
   onReconnectLte?: () => Promise<void>
   reconnectingLte?: boolean
   onOpenNetworkPage: () => void
-  onOpenServersPage: () => void
+  onOpenServersPage: (openAdd?: boolean) => void
   onInspectServer: (server: ArmMiniServer) => void
   onEditServer: (server: ArmMiniServer) => void
   onReorderServers: (orderedIds: string[]) => void
@@ -911,7 +911,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
           <button
             type="button"
-            onClick={onOpenServersPage}
+            onClick={() => onOpenServersPage(false)}
             className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-700 transition-all hover:border-sky-400/50 hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/10 sm:w-auto"
           >
             Manage Servers
@@ -939,6 +939,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               onMoveDown={filteredServers.length > 1 ? () => serverSort.moveItem(srv.id, 1) : undefined}
             />
           ))}
+          {serverSort.orderedItems.length > 0 && serverSort.orderedItems.length % 2 === 1 && (
+            <button
+              type="button"
+              onClick={() => onOpenServersPage(true)}
+              className="hidden min-h-[196px] flex-col items-center justify-center gap-2 rounded-3xl border border-dashed border-slate-300/60 bg-white/25 p-6 text-slate-500 transition-all hover:border-sky-400/45 hover:bg-white/45 hover:text-sky-600 dark:border-white/[0.08] dark:bg-white/[0.015] dark:text-slate-400 dark:hover:border-sky-400/35 dark:hover:bg-white/[0.04] dark:hover:text-sky-400 lg:flex"
+            >
+              <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-900/[0.04] dark:bg-white/[0.05]">
+                <Plus className="h-5 w-5" />
+              </span>
+              <span className="text-xs font-semibold">Add Mini Server</span>
+              <span className="text-[11px] opacity-80">Connect another Linux mini server or SBC</span>
+            </button>
+          )}
         </div>
       </section>
 
@@ -1028,6 +1041,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 onMoveDown={filteredCameras.length > 1 ? () => cameraSort.moveItem(cam.id, 1) : undefined}
               />
             ))}
+            {cameraSort.orderedItems.length > 0 && cameraSort.orderedItems.length % 2 === 1 && (
+              <button
+                type="button"
+                onClick={() => onOpenCamerasPage(true)}
+                className="hidden min-h-[196px] flex-col items-center justify-center gap-2 rounded-3xl border border-dashed border-slate-300/60 bg-white/25 p-6 text-slate-500 transition-all hover:border-sky-400/45 hover:bg-white/45 hover:text-sky-600 dark:border-white/[0.08] dark:bg-white/[0.015] dark:text-slate-400 dark:hover:border-sky-400/35 dark:hover:bg-white/[0.04] dark:hover:text-sky-400 lg:flex"
+              >
+                <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-900/[0.04] dark:bg-white/[0.05]">
+                  <Plus className="h-5 w-5" />
+                </span>
+                <span className="text-xs font-semibold">Add IP Camera</span>
+                <span className="text-[11px] opacity-80">Monitor another RTSP / CCTV feed</span>
+              </button>
+            )}
           </div>
         )}
       </section>

@@ -133,6 +133,17 @@ export function generateFallbackSnapshot(
     interfaces: [],
     switchPorts: [],
     clients: [],
+    staticLeases: [],
+    dhcpAccessControl: {
+      mode: 'disabled',
+      dynamicDhcp: true,
+      lanDhcpSection: 'lan',
+      whitelistCount: 0,
+      blacklistCount: 0,
+      blacklist: [],
+      adminIp: null,
+      adminMac: null,
+    },
     processes: [],
     logs: [],
     conntrack: {

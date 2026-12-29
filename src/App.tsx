@@ -1,8 +1,11 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   ArmMiniServer,
+  ClientBlockMode,
   DashboardSettings,
   DashboardSnapshot,
+  DashboardUpdateInfo,
+  DhcpAclMode,
   DhcpClient,
   IpCamera,
   NavSection,
@@ -10,7 +13,10 @@ import type {
   ThemeMode,
 } from './types/dashboard'
 import {
+  addDhcpBlacklist,
+  bindStaticDhcpLease,
   checkAuthStatus,
+  checkDashboardUpdate,
   exportDashboardBackup,
   fetchDashboardSnapshot,
   importDashboardBackup,
@@ -27,14 +33,32 @@ import {
   reconnectLteModem,
   reconnectRouterWan,
   releaseRouterRam,
+  removeDhcpBlacklist,
+  saveClientDeviceMeta,
   saveSettings,
+  setClientBandwidthLimit,
+  setClientBlockPolicy,
+  setDhcpAclMode,
+  setNetworkInterfaceState,
+  setSwitchPortState,
   trustAllClientDevices,
   trustClientDevice,
+  unbindStaticDhcpLease,
   untrustClientDevice,
+  whitelistAllDhcpClients,
 } from './services/api'
+import type { SaveDeviceMetaPayload } from './services/api'
 import { generateFallbackSnapshot } from './services/mockData'
-import { getActiveRouterOrigin } from './services/routerLinks'
+import { getActiveRouterOrigin, resolveRouterLink } from './services/routerLinks'
 import { pickActiveWan } from './utils/format'
+import {
+  ALERT_HISTORY_STORAGE_KEY,
+  deriveActiveAlerts,
+  loadAlertHistory,
+  reconcileAlertHistory,
+  saveAlertHistory,
+} from './utils/alertCenter'
+import type { NotificationHistoryEntry } from './utils/alertCenter'
 import { LoginView } from './components/LoginView'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
@@ -51,6 +75,9 @@ const NetworkView = lazy(() =>
 )
 const SystemView = lazy(() =>
   import('./components/SystemView').then((m) => ({ default: m.SystemView }))
+)
+const NotificationsView = lazy(() =>
+  import('./components/NotificationsView').then((m) => ({ default: m.NotificationsView }))
 )
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
@@ -82,9 +109,14 @@ export const App: React.FC = () => {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [selectedServer, setSelectedServer] = useState<ArmMiniServer | null>(null)
   const [editServerRequest, setEditServerRequest] = useState<ArmMiniServer | null>(null)
+  const [openAddServerRequest, setOpenAddServerRequest] = useState(false)
   const [selectedCamera, setSelectedCamera] = useState<IpCamera | null>(null)
   const [editCameraRequest, setEditCameraRequest] = useState<IpCamera | null>(null)
   const [openAddCameraRequest, setOpenAddCameraRequest] = useState(false)
+  const [alertHistory, setAlertHistory] = useState<NotificationHistoryEntry[]>(() =>
+    loadAlertHistory()
+  )
+  const [notificationsTab, setNotificationsTab] = useState<'settings' | 'history'>('settings')
 
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     try {
@@ -131,6 +163,18 @@ export const App: React.FC = () => {
   settingsRef.current = settings
   const serverMutationVersionRef = useRef(0)
   const cameraMutationVersionRef = useRef(0)
+  const [updateInfo, setUpdateInfo] = useState<DashboardUpdateInfo | null>(null)
+
+  useEffect(() => {
+    if (authState !== 'authenticated') return
+    let active = true
+    void checkDashboardUpdate(settingsRef.current, false).then((info) => {
+      if (active) setUpdateInfo(info)
+    })
+    return () => {
+      active = false
+    }
+  }, [authState])
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return
@@ -150,6 +194,64 @@ export const App: React.FC = () => {
       // Ignore storage errors
     }
   }, [darkMode, themeMode])
+
+  const unreadAlertsCount = useMemo(
+    () => alertHistory.filter((entry) => !entry.read).length,
+    [alertHistory]
+  )
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === ALERT_HISTORY_STORAGE_KEY) {
+        setAlertHistory(loadAlertHistory())
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
+  const handleMarkAlertRead = useCallback((eventKey: string) => {
+    setAlertHistory((prev) => {
+      let changed = false
+      const next = prev.map((entry) => {
+        if (entry.eventKey === eventKey && !entry.read) {
+          changed = true
+          return { ...entry, read: true }
+        }
+        return entry
+      })
+      if (changed) saveAlertHistory(next)
+      return changed ? next : prev
+    })
+  }, [])
+
+  const handleMarkAllAlertsRead = useCallback(() => {
+    setAlertHistory((prev) => {
+      let changed = false
+      const next = prev.map((entry) => {
+        if (!entry.read) {
+          changed = true
+          return { ...entry, read: true }
+        }
+        return entry
+      })
+      if (changed) saveAlertHistory(next)
+      return changed ? next : prev
+    })
+  }, [])
+
+  const handleClearResolvedAlerts = useCallback(() => {
+    setAlertHistory((prev) => {
+      const next = prev.filter((entry) => entry.status === 'active')
+      if (next.length !== prev.length) saveAlertHistory(next)
+      return next.length !== prev.length ? next : prev
+    })
+  }, [])
+
+  const handleOpenNotificationsTab = useCallback((tab: 'settings' | 'history') => {
+    setNotificationsTab(tab)
+    setSection('notifications')
+  }, [])
 
   const showToast = useCallback((message: string) => {
     setToast(message)
@@ -196,6 +298,12 @@ export const App: React.FC = () => {
     setLiveError(err)
 
     if (finalSnapshot.source === 'live') {
+      const liveAlerts = deriveActiveAlerts(finalSnapshot)
+      setAlertHistory((prev) => {
+        const next = reconcileAlertHistory(prev, liveAlerts)
+        if (next !== prev) saveAlertHistory(next)
+        return next
+      })
       setServers(finalSnapshot.servers)
       setCameras(finalSnapshot.cameras)
       const wan = pickActiveWan(finalSnapshot.interfaces)
@@ -443,7 +551,12 @@ export const App: React.FC = () => {
       saveSettings(nextSettings)
     }
     await pollNow(true)
-    showToast('Backup restored to router & dashboard.')
+    const count = res.restored?.length ?? 0
+    showToast(
+      count > 0
+        ? `Backup restored (${count} router config sections + dashboard settings).`
+        : 'Backup restored to router & dashboard.'
+    )
   }
 
   const handleTrustDevice = async (client: DhcpClient) => {
@@ -470,8 +583,243 @@ export const App: React.FC = () => {
     }
   }
 
+  const handleBindStaticLease = async (payload: {
+    mac: string
+    ip: string
+    name?: string
+    currentIp?: string
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await bindStaticDhcpLease(settingsRef.current, {
+      mac: payload.mac,
+      ip: payload.ip,
+      name: payload.name,
+    })
+    if (res.ok) {
+      const label = payload.name || payload.mac
+      if (payload.currentIp && payload.currentIp !== payload.ip) {
+        showToast(
+          `Bound ${label} to ${payload.ip}. Device will pick up the new IP on its next DHCP renewal or reconnect.`
+        )
+      } else {
+        showToast(`Static DHCP lease ${res.updated ? 'updated' : 'bound'}: ${label} -> ${payload.ip}.`)
+      }
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to bind static DHCP lease.' }
+  }
+
+  const handleUnbindStaticLease = async (payload: {
+    mac?: string
+    sectionId?: string
+    label?: string
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await unbindStaticDhcpLease(settingsRef.current, {
+      mac: payload.mac,
+      sectionId: payload.sectionId,
+    })
+    if (res.ok) {
+      showToast(`Removed static DHCP lease for ${payload.label || payload.mac || 'device'}.`)
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to remove static DHCP lease.' }
+  }
+
+  const handleSetDhcpAclMode = async (payload: {
+    mode: DhcpAclMode
+    autoWhitelistAdmin?: boolean
+    force?: boolean
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await setDhcpAclMode(settingsRef.current, payload)
+    if (res.ok) {
+      const label =
+        payload.mode === 'whitelist'
+          ? 'DHCP Whitelist mode enabled (only pinned/whitelisted MACs receive IPs).'
+          : payload.mode === 'blacklist'
+          ? 'DHCP Blacklist mode enabled (blacklisted MACs are denied DHCP leases).'
+          : 'DHCP MAC filtering disabled (open dynamic DHCP restored).'
+      showToast(
+        res.autoWhitelistedAdmin
+          ? `${label} Current admin device was auto-whitelisted.`
+          : label
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to change DHCP access control mode.' }
+  }
+
+  const handleAddDhcpBlacklist = async (payload: {
+    mac: string
+    name?: string
+    note?: string
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await addDhcpBlacklist(settingsRef.current, payload)
+    if (res.ok) {
+      const target = payload.name || payload.mac
+      showToast(
+        res.replacedStaticLease
+          ? `Moved ${target} from static lease to DHCP Blacklist. Denied on next DHCP renewal.`
+          : `Added ${target} to DHCP Blacklist. Device will be denied on its next DHCP renewal or reconnect.`
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to blacklist MAC address.' }
+  }
+
+  const handleRemoveDhcpBlacklist = async (payload: {
+    mac: string
+    label?: string
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await removeDhcpBlacklist(settingsRef.current, { mac: payload.mac })
+    if (res.ok) {
+      showToast(`Removed ${payload.label || payload.mac} from DHCP Blacklist.`)
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to remove MAC from blacklist.' }
+  }
+
+  const handleWhitelistAllClients = async (
+    payload: { includeIdle?: boolean } = {}
+  ): Promise<{ ok: boolean; added?: number; error?: string }> => {
+    const res = await whitelistAllDhcpClients(settingsRef.current, payload)
+    if (res.ok) {
+      const added = res.added ?? 0
+      showToast(
+        added > 0
+          ? `Whitelisted ${added} connected device(s) as static DHCP leases.`
+          : 'All eligible connected devices are already whitelisted.'
+      )
+      await pollNow(false)
+      return { ok: true, added }
+    }
+    return { ok: false, error: res.error || 'Failed to whitelist connected clients.' }
+  }
+
+  const handleSaveDeviceMeta = async (payload: SaveDeviceMetaPayload): Promise<boolean> => {
+    const res = await saveClientDeviceMeta(settingsRef.current, payload)
+    if (!res.ok) {
+      showToast(res.error || 'Failed to save device alias.')
+      return false
+    }
+    const cleanAlias = payload.clear ? undefined : payload.alias?.trim() || undefined
+    const cleanIcon = payload.clear ? undefined : payload.icon || undefined
+    const cleanNotes = payload.clear ? undefined : payload.notes?.trim() || undefined
+    const targetMac = payload.mac.toUpperCase()
+    setSnapshot((prev) => ({
+      ...prev,
+      clients: prev.clients.map((c) =>
+        c.mac.toUpperCase() === targetMac
+          ? { ...c, alias: cleanAlias, icon: cleanIcon, notes: cleanNotes }
+          : c
+      ),
+    }))
+    showToast(
+      cleanAlias
+        ? `Saved device alias "${cleanAlias}".`
+        : payload.clear || (!cleanAlias && !cleanIcon && !cleanNotes)
+          ? `Reset device metadata for ${payload.mac}.`
+          : `Updated device icon & notes for ${payload.mac}.`
+    )
+    void pollNow(false)
+    return true
+  }
+
+  const handleSetClientLimit = async (payload: {
+    client: DhcpClient
+    limitDownKbps: number
+    limitUpKbps: number
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const label = payload.client.alias || payload.client.hostname
+    const res = await setClientBandwidthLimit(settingsRef.current, {
+      mac: payload.client.mac,
+      hostname: payload.client.hostname,
+      ip: payload.client.ip,
+      limitDownKbps: payload.limitDownKbps,
+      limitUpKbps: payload.limitUpKbps,
+    })
+    if (res.ok) {
+      const cleared = payload.limitDownKbps === 0 && payload.limitUpKbps === 0
+      showToast(
+        cleared
+          ? `Removed bandwidth limit for ${label}.`
+          : `Updated bandwidth limit for ${label}.`
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to update bandwidth limit.' }
+  }
+
+  const handleSetClientBlock = async (payload: {
+    client: DhcpClient
+    blocked: boolean
+    blockMode?: ClientBlockMode
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const label = payload.client.alias || payload.client.hostname
+    const res = await setClientBlockPolicy(settingsRef.current, {
+      mac: payload.client.mac,
+      hostname: payload.client.hostname,
+      ip: payload.client.ip,
+      blocked: payload.blocked,
+      blockMode: payload.blockMode,
+    })
+    if (res.ok) {
+      showToast(
+        payload.blocked
+          ? `Blocked ${label} (${payload.blockMode === 'full' ? 'Full Network' : 'Internet WAN'}).`
+          : `Unblocked ${label}.`
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    return { ok: false, error: res.error || 'Failed to update client block status.' }
+  }
+
+  const handleToggleSwitchPort = async (payload: {
+    portId: number
+    enabled: boolean
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await setSwitchPortState(settingsRef.current, payload)
+    if (res.ok) {
+      showToast(
+        `Port ${payload.portId} turned ${payload.enabled ? 'ON' : 'OFF'}${
+          res.method && res.method !== 'none' ? ` (${res.method})` : ''
+        }.`
+      )
+      await pollNow(false)
+      return { ok: true }
+    }
+    showToast(res.error || `Failed to toggle Port ${payload.portId}.`)
+    return { ok: false, error: res.error }
+  }
+
+  const handleToggleInterface = async (payload: {
+    id: string
+    enabled: boolean
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const res = await setNetworkInterfaceState(settingsRef.current, payload)
+    if (res.ok) {
+      showToast(
+        `Interface ${payload.id.toUpperCase()} ${payload.enabled ? 'started (ifup)' : 'stopped (ifdown)'}.`
+      )
+      setTimeout(() => void pollNow(false), 1200)
+      return { ok: true }
+    }
+    showToast(res.error || `Failed to toggle interface ${payload.id.toUpperCase()}.`)
+    return { ok: false, error: res.error }
+  }
+
   const onlineServerCount = snapshot.servers.filter((s) => s.status !== 'offline').length
   const onlineCameraCount = snapshot.cameras.filter((c) => c.status === 'online').length
+  const effectiveRouterUrl = getActiveRouterOrigin(settings.routerUrl)
+  const effectiveQuickApps = settings.quickApps.map((app) => ({
+    ...app,
+    url: resolveRouterLink(app.url, effectiveRouterUrl, snapshot.luciPaths),
+  }))
 
   if (authState === 'checking') {
     return (
@@ -485,7 +833,7 @@ export const App: React.FC = () => {
   }
 
   if (authState === 'unauthenticated') {
-    const routerHost = getActiveRouterOrigin(settings.routerUrl).replace(/^https?:\/\//, '')
+    const routerHost = effectiveRouterUrl.replace(/^https?:\/\//, '')
     return (
       <LoginView
         onLogin={handleLogin}
@@ -513,10 +861,13 @@ export const App: React.FC = () => {
         onCloseMobile={() => setMobileOpen(false)}
         collapsed={sidebarCollapsed}
         onToggleCollapse={handleToggleSidebarCollapse}
-        routerUrl={settings.routerUrl}
+        routerUrl={effectiveRouterUrl}
         luciPaths={snapshot.luciPaths}
         username={authUser}
         onLogout={() => void handleLogout()}
+        updateInfo={updateInfo}
+        onOpenSystemUpdate={() => setSection('system')}
+        unreadAlertsCount={unreadAlertsCount}
       />
 
       <main
@@ -539,9 +890,9 @@ export const App: React.FC = () => {
             lastUpdated={new Date(snapshot.fetchedAt).toLocaleTimeString()}
             routerModel={snapshot.system.model}
             routerIp={snapshot.system.routerIp}
-            routerUrl={settings.routerUrl}
+            routerUrl={effectiveRouterUrl}
             snapshot={snapshot}
-            quickApps={settings.quickApps}
+            quickApps={effectiveQuickApps}
             onSelectSection={setSection}
             onInspectServer={(srv) => {
               setSelectedServer(srv)
@@ -553,14 +904,19 @@ export const App: React.FC = () => {
             }}
             onLogout={() => void handleLogout()}
             username={authUser}
+            alertHistory={alertHistory}
+            unreadAlertsCount={unreadAlertsCount}
+            onMarkAlertRead={handleMarkAlertRead}
+            onMarkAllAlertsRead={handleMarkAllAlertsRead}
+            onOpenNotificationsTab={handleOpenNotificationsTab}
           />
 
           {section === 'overview' && (
             <OverviewView
               snapshot={snapshot}
               history={history}
-              quickApps={settings.quickApps}
-              routerUrl={settings.routerUrl}
+              quickApps={effectiveQuickApps}
+              routerUrl={effectiveRouterUrl}
               hidePublicIp={settings.hidePublicIp}
               onToggleHideIp={() =>
                 handleUpdateSettings({ ...settings, hidePublicIp: !settings.hidePublicIp })
@@ -572,7 +928,10 @@ export const App: React.FC = () => {
               onReconnectLte={handleReconnectLte}
               reconnectingLte={reconnectingLte}
               onOpenNetworkPage={() => setSection('network')}
-              onOpenServersPage={() => setSection('servers')}
+              onOpenServersPage={(openAdd) => {
+                if (openAdd) setOpenAddServerRequest(true)
+                setSection('servers')
+              }}
               onInspectServer={(srv) => {
                 setSelectedServer(srv)
                 setSection('servers')
@@ -612,6 +971,8 @@ export const App: React.FC = () => {
                 clients={snapshot.clients}
                 selectedServer={selectedServer}
                 initialEditServer={editServerRequest}
+                openAddOnMount={openAddServerRequest}
+                onClearOpenAdd={() => setOpenAddServerRequest(false)}
                 onClearInitialEdit={() => setEditServerRequest(null)}
                 onSelectServer={setSelectedServer}
                 onSaveServer={handleSaveServer}
@@ -644,8 +1005,9 @@ export const App: React.FC = () => {
               <NetworkView
                 snapshot={snapshot}
                 history={history}
+                settings={settings}
                 searchQuery={searchQuery}
-                routerUrl={settings.routerUrl}
+                routerUrl={effectiveRouterUrl}
                 onRefresh={() => void pollNow(true)}
                 isRefreshing={isRefreshing}
                 onReconnectLte={handleReconnectLte}
@@ -653,16 +1015,47 @@ export const App: React.FC = () => {
                 onTrustDevice={handleTrustDevice}
                 onUntrustDevice={handleUntrustDevice}
                 onTrustAllDevices={handleTrustAllDevices}
+                onBindStaticLease={handleBindStaticLease}
+                onUnbindStaticLease={handleUnbindStaticLease}
+                onSetDhcpAclMode={handleSetDhcpAclMode}
+                onAddDhcpBlacklist={handleAddDhcpBlacklist}
+                onRemoveDhcpBlacklist={handleRemoveDhcpBlacklist}
+                onWhitelistAllClients={handleWhitelistAllClients}
+                onSaveDeviceMeta={handleSaveDeviceMeta}
+                onToggleSwitchPort={handleToggleSwitchPort}
+                onToggleInterface={handleToggleInterface}
+                onSetClientLimit={handleSetClientLimit}
+                onSetClientBlock={handleSetClientBlock}
               />
             )}
 
             {section === 'system' && (
               <SystemView
                 snapshot={snapshot}
-                routerUrl={settings.routerUrl}
+                settings={settings}
+                routerUrl={effectiveRouterUrl}
                 searchQuery={searchQuery}
                 onReconnectWan={handleReconnectWan}
                 onRebootRouter={handleRebootRouter}
+                onExportBackup={handleExportBackup}
+                onImportBackup={handleImportBackup}
+                updateInfo={updateInfo}
+                onUpdateInfoChange={setUpdateInfo}
+              />
+            )}
+
+            {section === 'notifications' && (
+              <NotificationsView
+                settings={settings}
+                activeTab={notificationsTab}
+                onTabChange={setNotificationsTab}
+                alertHistory={alertHistory}
+                unreadAlertsCount={unreadAlertsCount}
+                onMarkAlertRead={handleMarkAlertRead}
+                onMarkAllAlertsRead={handleMarkAllAlertsRead}
+                onClearResolvedAlerts={handleClearResolvedAlerts}
+                onNavigateSection={setSection}
+                searchQuery={searchQuery}
               />
             )}
 
@@ -671,8 +1064,6 @@ export const App: React.FC = () => {
                 settings={settings}
                 luciPaths={snapshot.luciPaths}
                 onUpdateSettings={handleUpdateSettings}
-                onExportBackup={handleExportBackup}
-                onImportBackup={handleImportBackup}
                 source={snapshot.source}
                 liveError={liveError}
               />
