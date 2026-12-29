@@ -98,7 +98,12 @@ export function getClientDisplayName(
   const host = client.hostname?.trim()
   if (host && host !== '*' && host.toLowerCase() !== 'unknown') return host
   const vendor = client.vendor?.trim()
-  if (vendor) return `${vendor} Device`
+  if (vendor) {
+    if (vendor.toLowerCase() === 'network device') {
+      return client.isStatic || client.leaseType === 'static' ? 'Static Host' : 'Network Device'
+    }
+    return /\bdevice\b/i.test(vendor) ? vendor : `${vendor} Device`
+  }
   if (client.isStatic || client.leaseType === 'static') return 'Static Host'
   return client.ip
 }
