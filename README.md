@@ -9,23 +9,23 @@
 <br />
 
 [![Release](https://img.shields.io/github/v/release/mohikhwan/ruijie-rg-ma3036-dashboard?style=for-the-badge&color=0ea5e9&label=Release)](https://github.com/mohikhwan/ruijie-rg-ma3036-dashboard/releases/latest)
-[![Hardware](https://img.shields.io/badge/Hardware-Ruijie%20RG--MA3036%20(IPQ5018)-00b894?style=for-the-badge)](https://github.com/mohikhwan/ruijie-rg-ma3036-dashboard)
-[![OpenWrt](https://img.shields.io/badge/OpenWrt-Chaos%20Calmer%2015.05.1-4f46e5?style=for-the-badge)](https://openwrt.org/)
-[![Stack](https://img.shields.io/badge/Stack-React%2019%20%2B%20Lua%20CGI-6366f1?style=for-the-badge)](https://github.com/mohikhwan/ruijie-rg-ma3036-dashboard)
-[![Footprint](https://img.shields.io/badge/Overlay-~760%20KB-10b981?style=for-the-badge)](https://github.com/mohikhwan/ruijie-rg-ma3036-dashboard)
+[![Hardware](https://img.shields.io/badge/Hardware-VeloCloud%20Edge%20510%20%7C%20OpenWrt%20x86%2FARM-00b894?style=for-the-badge)](docs/decisions/ADR-001-openwrt-snapshot-backend-portability.md)
+[![OpenWrt](https://img.shields.io/badge/OpenWrt-24.10%20%2F%20SNAPSHOT%20%26%2015.05-4f46e5?style=for-the-badge)](https://openwrt.org/)
+[![Stack](https://img.shields.io/badge/Stack-React%2019%20%2B%20Lua%20CGI-6366f1?style=for-the-badge)](docs/decisions/ADR-001-openwrt-snapshot-backend-portability.md)
+[![Footprint](https://img.shields.io/badge/Overlay-~760%20KB-10b981?style=for-the-badge)](docs/decisions/ADR-003-multiwan-telemetry-and-nand-wear.md)
 [![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-f59e0b?style=for-the-badge)](https://www.conventionalcommits.org/)
 
 <p align="center">
-  <strong>Modern Crisp Light &amp; Dark Glass web dashboard built natively for Ruijie RG-MA3036 routers running OpenWrt LuCI on port <code>8088</code>.</strong><br />
-  Runs directly on the router's stock <strong>Lua + <code>uhttpd</code> + <code>ubus</code> + <code>nixio</code></strong> stack — <strong>zero Node.js or <code>ucode</code> required on the router</strong>.
+  <strong>Modern Crisp Light &amp; Dark Glass web dashboard for OpenWrt routers — tested on VeloCloud Edge 510-LTE (OpenWrt SNAPSHOT <code>x86/64</code>, port <code>80</code>) and backward-compatible with Ruijie RG-MA3036 (OpenWrt <code>15.05.1</code>, port <code>8088</code>).</strong><br />
+  Runs natively on OpenWrt's <strong>Lua + <code>uhttpd</code> + <code>ubus</code></strong> stack — <strong>zero Node.js required on the router</strong> and <strong>zero steady-state flash writes</strong>.
 </p>
 
 <p align="center">
   <a href="#-screenshots">Screenshots</a> •
   <a href="#-key-features">Key Features</a> •
   <a href="#%EF%B8%8F-architecture">Architecture</a> •
-  <a href="#-preparation-on-ruijie-rg-ma3036">Preparation</a> •
   <a href="#-installation">Installation</a> •
+  <a href="#-architecture-decision-records-adrs">ADRs</a> •
   <a href="#-mini-server-telemetry-agent">Telemetry Agent</a>
 </p>
 
@@ -192,13 +192,22 @@ flowchart LR
 
 ### Target Hardware & Footprint
 
-| Spec | Value |
-| :--- | :--- |
-| **Target Router** | Ruijie RG-MA3036 (`Qualcomm IPQ5018`, 2-Core ARM, 185 MB RAM) |
-| **Firmware** | Stock OpenWrt Chaos Calmer `15.05.1` (`ipq/ipq50xx`, Kernel `4.4.60`) |
-| **Router Runtime** | Native `/usr/bin/lua`, `cjson`, `ubus`, `nixio`, `uhttpd` (No Node.js / `ucode`) |
-| **Storage Used** | `~760 KB` total on `/overlay` (pre-compressed `.js.gz` & `.css.gz` assets) |
-| **Ports** | `:8088` (LAN-only via `! -i br-lan` firewall rule; WAN stays blocked) |
+| Spec | Modern OpenWrt (Tested) | Legacy Ruijie RG-MA3036 |
+| :--- | :--- | :--- |
+| **Target Router** | VeloCloud Edge 510-LTE (`Intel Atom C2358`, 4 GB RAM, MT7925E Wi-Fi 7, EM7430 LTE) | Ruijie RG-MA3036 (`Qualcomm IPQ5018`, 185 MB RAM) |
+| **Firmware** | OpenWrt `24.10` / `SNAPSHOT` (`x86/64`, Linux `6.18.68`, `apk`) | OpenWrt Chaos Calmer `15.05.1` (`ipq/ipq50xx`, Kernel `4.4.60`) |
+| **Router Runtime** | `/usr/bin/lua`, `lua-cjson`, `libubus-lua`, `luci-lib-nixio`, `uhttpd` | Stock `/usr/bin/lua`, `cjson`, `ubus`, `nixio`, `uhttpd` |
+| **LuCI Integration** | Modern JS LuCI (`menu.d` + `view/status/dashboard.js`) | Legacy Lua LuCI (`controller/admin/dashboard.lua`) |
+| **Storage / NAND** | `~760 KB` on `/overlay`; all polling caches in `/tmp` (`tmpfs`) | `~760 KB` on `/overlay` |
+| **Ports** | `:80` / `:443` (standard OpenWrt `uhttpd`) | `:8088` (LAN-only via `rg_firewall`) |
+
+## 📐 Architecture Decision Records (ADRs)
+
+Key design trade-offs and constraints are recorded under `docs/decisions/` (see also [CHANGELOG.md](CHANGELOG.md)):
+
+- [ADR-001: Extend Lua CGI Backend for OpenWrt SNAPSHOT and x86 Hardware Portability](docs/decisions/ADR-001-openwrt-snapshot-backend-portability.md)
+- [ADR-002: Serve on Standard Port 80 and Add Modern JS LuCI Integration](docs/decisions/ADR-002-modern-luci-integration-and-port80.md)
+- [ADR-003: Multi-WAN Active Uplink Resolution and Flash-Friendly Caching](docs/decisions/ADR-003-multiwan-telemetry-and-nand-wear.md)
 
 ---
 
@@ -261,6 +270,40 @@ Open `http://<ROUTER_IP>:8088/cgi-bin/luci` and sign in (or set your `root` pass
 
 ## 🚀 Installation
 
+### Quick Start — Modern OpenWrt 24.10 / SNAPSHOT (Port `80`)
+
+Prerequisites: **Node.js 18+**, `npm`, and OpenSSH (`ssh` / `scp`). Both deploy scripts automatically install `lua`, `lua-cjson`, `libubus-lua`, and `luci-lib-nixio` via `apk` (or `opkg`) if missing, register installed files in `/etc/sysupgrade.conf`, and reload `rpcd` + `uhttpd`.
+
+**Windows PowerShell:**
+```powershell
+git clone https://github.com/wenasong/openwrt-dashboard.git
+cd openwrt-dashboard
+npm.cmd install
+powershell -ExecutionPolicy Bypass -File .\deploy\install-openwrt.ps1 -Target "root@<ROUTER_IP>"
+```
+
+**Linux / macOS / WSL:**
+```bash
+git clone https://github.com/wenasong/openwrt-dashboard.git
+cd openwrt-dashboard
+npm install
+chmod +x deploy/install-openwrt.sh
+./deploy/install-openwrt.sh root@<ROUTER_IP>
+```
+
+### Commands
+
+| Command | Description |
+| :--- | :--- |
+| `npm run dev` | Start Vite dev server proxying `/cgi-bin/dashboard-api` to `VITE_OPENWRT_URL` (default `http://192.168.1.1`) |
+| `npm run build` | Type-check (`tsc -b`) and build production bundle to `dist/` |
+| `npm run preview` | Preview built `dist/` locally |
+| `.\deploy\install-openwrt.ps1 -Target root@<IP>` | Build, gzip assets, and deploy to modern OpenWrt (Windows) |
+| `./deploy/install-openwrt.sh root@<IP>` | Build, gzip assets, and deploy to modern OpenWrt (Linux/macOS/WSL) |
+
+<details>
+<summary><strong>Legacy Ruijie RG-MA3036 (OpenWrt 15.05.1 on Port 8088) Install Options</strong></summary>
+
 ### Option 1: Quick Install from Pre-built Release (No Node.js Required)
 
 Download `ruijie-rg-ma3036-dashboard-v0.1.0-openwrt.tar.gz` from the [**Latest GitHub Release**](https://github.com/mohikhwan/ruijie-rg-ma3036-dashboard/releases/latest), then upload and extract it directly onto the router:
@@ -309,17 +352,19 @@ powershell -ExecutionPolicy Bypass -File .\deploy\install-ruijie.ps1 -Target "ad
 > [!TIP]
 > You can also run `./deploy/install-ruijie.sh admin@<ROUTER_IP>` directly inside **Git Bash** or **WSL**. Both scripts already pass `-O` (legacy SCP) and `+ssh-rsa` for Chaos Calmer Dropbear compatibility.
 
+</details>
+
 ---
 
 ## 🔗 Accessing the Dashboard
 
-| Endpoint | URL |
-| :--- | :--- |
-| **Standalone Dashboard (PWA)** | `http://<ROUTER_IP>:8088/dashboard/` |
-| **OpenWrt LuCI (`Status → Dashboard`)** | `http://<ROUTER_IP>:8088/cgi-bin/luci/admin/status/dashboard` |
-| **Live JSON API (Auth Required)** | `http://<ROUTER_IP>:8088/cgi-bin/dashboard-api?action=overview` |
+| Endpoint | Modern OpenWrt (Port `80`) | Legacy Ruijie (Port `8088`) |
+| :--- | :--- | :--- |
+| **Standalone Dashboard (PWA)** | `http://<ROUTER_IP>/dashboard/` | `http://<ROUTER_IP>:8088/dashboard/` |
+| **OpenWrt LuCI (`Status → Dashboard`)** | `http://<ROUTER_IP>/cgi-bin/luci/admin/status/dashboard` | `http://<ROUTER_IP>:8088/cgi-bin/luci/admin/status/dashboard` |
+| **Live JSON API (Auth Required)** | `http://<ROUTER_IP>/cgi-bin/dashboard-api?action=overview` | `http://<ROUTER_IP>:8088/cgi-bin/dashboard-api?action=overview` |
 
-Sign in using your OpenWrt **`root`** (LuCI) or **`admin`** (SSH) credentials.
+Sign in using your OpenWrt **`root`** credentials (or `admin` on Ruijie).
 
 ---
 
