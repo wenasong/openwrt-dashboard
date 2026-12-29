@@ -91,7 +91,7 @@ export const SystemView: React.FC<SystemViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmAction(null)}
-                  className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-900/5"
+                  className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-900/5 dark:text-slate-300 dark:hover:bg-white/10"
                 >
                   Cancel
                 </button>
@@ -130,7 +130,7 @@ export const SystemView: React.FC<SystemViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmAction(null)}
-                  className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-900/5"
+                  className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-900/5 dark:text-slate-300 dark:hover:bg-white/10"
                 >
                   Cancel
                 </button>
@@ -249,7 +249,7 @@ export const SystemView: React.FC<SystemViewProps> = ({
                       {proc.command}
                     </td>
                     <td className="font-mono-tabular py-2.5 pr-3 text-right font-semibold text-sky-600 dark:text-sky-400">
-                      {proc.cpuPercent.toFixed(1)}%
+                      {Number(proc.cpuPercent || 0).toFixed(1)}%
                     </td>
                     <td className="font-mono-tabular py-2.5 text-right text-slate-600 dark:text-slate-300">
                       {proc.memMb} MB
@@ -285,7 +285,7 @@ export const SystemView: React.FC<SystemViewProps> = ({
                   className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold uppercase transition-colors ${
                     logFilter === lvl
                       ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white'
                   }`}
                 >
                   {lvl}

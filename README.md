@@ -113,8 +113,8 @@ Install directly to your iOS or Android home screen as a fullscreen **Progressiv
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h4>📡 Router Overview &amp; Hardware Telemetry</h4>
-      Live WAN (<code>pppoe-wan</code>) throughput sparkline, 4-zone IPQ5018 thermal sensors (<code>Z0</code>–<code>Z3</code>), CPU &amp; process breakdown, memory monitor with 1-click <strong>Release RAM</strong>, Conntrack, OverlayFS usage, and quick launch links to Ruijie eWeb &amp; Classic LuCI.
+      <h4>📡 Router Overview, LTE Modem &amp; Hardware Telemetry</h4>
+      Dark-first frosted-glass UI with live Multi-WAN throughput sparklines, QManager-style <strong>LTE / 4G-5G ModemManager card</strong> (RSRP/RSRQ/SINR/RSSI RF tiles, SIM/carrier/ICCID/IMEI, 1-click Reconnect LTE), hardware thermal sensors (<code>hwmon</code> / <code>coretemp</code> / Wi-Fi), CPU &amp; process breakdown, memory monitor with 1-click <strong>Release RAM</strong>, Conntrack, and OverlayFS usage.
     </td>
     <td width="50%" valign="top">
       <h4>🔐 OpenWrt Session Authentication</h4>

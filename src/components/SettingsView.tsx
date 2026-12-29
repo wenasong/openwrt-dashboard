@@ -28,6 +28,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [copiedDeploy, setCopiedDeploy] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [backupError, setBackupError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [alertCfg, setAlertCfg] = useState<AlertConfig>(DEFAULT_ALERT_CONFIG)
   const [savingAlerts, setSavingAlerts] = useState(false)
@@ -161,7 +162,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onClick={() =>
                 setDraft({ ...draft, quickApps: buildDefaultQuickApps(currentOrigin, luciPaths) })
               }
-              className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-900/5"
+              className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-900/5 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
             >
               <RotateCcw className="h-3.5 w-3.5" /> Reset Defaults
             </button>
@@ -484,12 +485,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 const file = e.target.files?.[0]
                 if (!file) return
                 setImporting(true)
+                setBackupError(null)
                 try {
                   const text = await file.text()
                   const parsed = JSON.parse(text) as Record<string, unknown>
                   await onImportBackup(parsed)
                 } catch {
-                  // Invalid JSON handled silently / via toast
+                  setBackupError('Invalid JSON backup file. Please select a valid exported backup.')
                 } finally {
                   setImporting(false)
                   if (fileInputRef.current) fileInputRef.current.value = ''
@@ -507,6 +509,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
         </div>
+        {backupError && (
+          <p className="mt-3 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
+            {backupError}
+          </p>
+        )}
       </section>
 
       {/* Deploy onto OpenWrt Router Card */}
@@ -563,11 +570,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </a>
           <div className="glass-inset rounded-2xl p-3.5">
             <div className="font-semibold text-slate-800 dark:text-slate-100">Mini Servers Config</div>
-            <p className="font-mono-tabular mt-1 text-[11px] text-slate-500">
+            <p className="font-mono-tabular mt-1 text-[11px] text-slate-500 dark:text-slate-400">
               /etc/dashboard/servers.json
             </p>
           </div>
         </div>
+        {backupError && (
+          <p className="mt-3 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
+            {backupError}
+          </p>
+        )}
       </section>
     </div>
   )

@@ -45,11 +45,13 @@ import {
   formatMbps,
   formatUptime,
   maskIp,
+  pickActiveWan,
   tempStatus,
 } from '../utils/format'
 import { DualThroughputChart, Sparkline } from './Charts'
 import { ServerCard } from './ServerCard'
 import { CameraCard } from './CameraCard'
+import { CellularCard } from './CellularCard'
 import { useSortableGrid } from '../hooks/useSortableGrid'
 import { formatCpuArch, getLinkTarget, resolveRouterLink } from '../services/routerLinks'
 
@@ -62,6 +64,10 @@ interface OverviewViewProps {
   onToggleHideIp: () => void
   onReleaseRam: () => Promise<void>
   releasingRam: boolean
+  onRefresh?: () => void
+  isRefreshing?: boolean
+  onReconnectLte?: () => Promise<void>
+  reconnectingLte?: boolean
   onOpenNetworkPage: () => void
   onOpenServersPage: () => void
   onInspectServer: (server: ArmMiniServer) => void
@@ -117,6 +123,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onToggleHideIp,
   onReleaseRam,
   releasingRam,
+  onRefresh,
+  isRefreshing,
+  onReconnectLte,
+  reconnectingLte,
   onOpenNetworkPage,
   onOpenServersPage,
   onInspectServer,
@@ -131,13 +141,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const [copiedIp, setCopiedIp] = useState(false)
 
   const { isp, system, memory, storage, interfaces, conntrack, servers, cameras = [], clients = [] } = snapshot
-  const wanPriority = ['wan', 'wanb', 'wan2', 'wan3', 'wan4', 'wwan']
-  const wan =
-    wanPriority
-      .map((id) => interfaces.find((i) => i.id === id && i.status === 'up'))
-      .find(Boolean) ??
-    interfaces.find((i) => i.id === 'wan') ??
-    interfaces[0]
+  const wan = pickActiveWan(interfaces)
   const rootMount = storage[0]
 
   const totalClientsCount = clients.length
@@ -596,7 +600,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <div className="glass-inset rounded-2xl p-3">
                 <div className="text-[10.5px] text-slate-400 dark:text-slate-500">Load Average</div>
                 <div className="font-mono-tabular mt-0.5 text-[13px] font-semibold text-slate-900 dark:text-white">
-                  {system.loadAverage.map((n) => n.toFixed(2)).join(' · ')}
+                  {(Array.isArray(system.loadAverage) ? system.loadAverage : [0, 0, 0])
+                    .map((n) => Number(n || 0).toFixed(2))
+                    .join(' · ')}
                 </div>
                 <div className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
                   1m · 5m · 15m
@@ -801,7 +807,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     Conntrack
                   </span>
                   <span className="font-mono-tabular text-[10.5px] text-slate-400">
-                    {Math.round((conntrack.active / conntrack.max) * 100)}% table
+                    {Math.round((conntrack.active / Math.max(conntrack.max, 1)) * 100)}% table
                   </span>
                 </div>
                 <div className="mt-1.5 flex items-baseline justify-between">
@@ -836,6 +842,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* QMANAGER-STYLE LTE / CELLULAR MODEM TELEMETRY */}
+      {snapshot.cellular?.present && (
+        <CellularCard
+          cellular={snapshot.cellular}
+          routerUrl={routerUrl}
+          luciPaths={snapshot.luciPaths}
+          onRefresh={onRefresh}
+          isRefreshing={isRefreshing}
+          onReconnectLte={onReconnectLte}
+          reconnecting={reconnectingLte}
+        />
+      )}
 
       {/* MINI SERVERS OVERVIEW SECTION */}
       <section className="space-y-4">

@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.1.0] - 2026-12-29
 
 ### Added
+- QManager-style LTE / 4G-5G cellular modem telemetry (`CellularCard.tsx` on Overview & Network views) backed by 10s-cached ModemManager/`mmcli` collection in `dashboard-api` (`cellular` payload with model/firmware/IMEI, SIM/ICCID/operator, 5-bar signal strength, RSRP/RSRQ/SINR/RSSI RF tiles, Multi-WAN failover role, live traffic, `action=reconnect_lte`, and `luciPaths.modem` detection).
 - Modern OpenWrt 24.10 / SNAPSHOT (`x86/64`, e.g., VeloCloud Edge 510-LTE) support on standard HTTP port `80`.
 - Native `ubus` (`session.login`) authentication in `openwrt/www/cgi-bin/dashboard-api` with `nixio.crypt` fallback for legacy OpenWrt `15.05.1`.
 - Hardware thermal sensor discovery across `/sys/class/hwmon/hwmon*/temp*_input` (CPU `coretemp` cores + Wi-Fi radio thermals such as `mt7925_phy0`).
@@ -17,12 +18,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Architecture Decision Records in `docs/decisions/` (`ADR-001` through `ADR-003`).
 
 ### Changed
+- Defaulted theme to Dark Mode with a pre-paint inline `<script>` in `index.html` to eliminate white flash on first load (while keeping Light / Dark / Auto switching).
 - Multi-WAN active uplink resolution across `wan`, `wanb`, `wan2`, `wan3`, `wan4`, and `wwan` in `dashboard-api`, `dashboard-alert-monitor`, and `OverviewView.tsx`.
 - Storage mount reporting reads real filesystem types from `/proc/mounts` and deduplicates repeated mount entries.
 - Updated default UI branding, manifest, quick links (`Multi-WAN` replacing `Ruijie eWeb`), and router origin defaults from `:8088` to standard port `80` while maintaining `:8088` compatibility.
 - Allowed empty-password login submission in `LoginView.tsx` for fresh OpenWrt installs before `passwd` is configured (enforced by `ubus` once set).
 
 ### Fixed
+- Full-stack stability & debugging fixes: dynamic active-WAN targeting in `reconnect_wan` and frontend throughput/uptime tracking (`pickActiveWan`), atomic file writes + PID-scoped `/tmp` probe files + Lua 5.4-safe RNG in `dashboard-api` and `dashboard-alert-monitor`, syslog severity parsing, `iputils-ping` RTT parsing, `import_backup` alert cron sync, `NaN`/divide-by-zero guards, unique SVG chart gradient IDs, and dark-mode hover/contrast fixes across views.
 - Fixed LuCI menu ordering (`order: 90` in `luci-app-dashboard.json`) so `/cgi-bin/luci/` lands on native `Status -> Overview` instead of hijacking the default view with a stacked Dashboard iframe, styled the LuCI embed container (`?embed=1`) with theme-aware CSS variables, and hid duplicate LuCI sidebar shortcuts when embedded.
 - Fixed hardcoded `ARM`, `eMMC`, and `WIB` labels by reporting real CPU architecture (`uname -m`, e.g., `x86_64`), CPU model, and router timezone dynamically across the API and UI.
 - Added canonical router link resolver (`src/services/routerLinks.ts`) so all LuCI and Quick App links follow the active router origin (LAN/WAN/VPN) and remain valid after Reset Defaults.

@@ -4,12 +4,35 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>OpenWrt Dashboard — VeloCloud Edge 510</title>
-    <meta name="theme-color" content="#eef2f7" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#090c12" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#090c12" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="OpenWrt" />
+    <script>
+      ;(function () {
+        try {
+          var t = localStorage.getItem('ruijie_dashboard_theme_v1')
+          var isDark =
+            t === 'dark' ||
+            (t === 'auto'
+              ? window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+              : t !== 'light')
+          if (isDark) {
+            document.documentElement.classList.add('dark')
+          }
+        } catch (e) {
+          document.documentElement.classList.add('dark')
+        }
+      })()
+    </script>
+    <style>
+      html.dark,
+      html.dark body {
+        background-color: #090c12;
+        color: #f1f5f9;
+      }
+    </style>
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />

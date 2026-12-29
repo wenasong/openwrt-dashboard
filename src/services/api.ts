@@ -357,6 +357,34 @@ export async function reconnectRouterWan(
   }
 }
 
+export async function reconnectLteModem(
+  settings: DashboardSettings
+): Promise<{ ok: boolean; interface?: string; message: string }> {
+  const base = getApiBase(settings)
+  try {
+    const res = await fetchWithTimeout(`${base}?action=reconnect_lte`, { method: 'POST' }, 6000)
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      interface?: string
+      message?: string
+      error?: string
+    }
+    if (res.ok && data.ok !== false) {
+      return {
+        ok: true,
+        interface: data.interface,
+        message: data.message || 'LTE modem reconnect triggered.',
+      }
+    }
+    return {
+      ok: false,
+      message: data.error || data.message || `Failed (HTTP ${res.status})`,
+    }
+  } catch {
+    return { ok: false, message: 'Unable to reach router API.' }
+  }
+}
+
 export async function rebootRouterDevice(
   settings: DashboardSettings
 ): Promise<{ ok: boolean; message: string }> {

@@ -740,7 +740,7 @@ export const CamerasView: React.FC<CamerasViewProps> = ({
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
-                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-900/5"
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-900/5 dark:hover:bg-white/10 dark:hover:text-slate-200"
               >
                 <X className="h-4 w-4" />
               </button>

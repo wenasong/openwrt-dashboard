@@ -17,13 +17,19 @@ import {
   Wifi,
 } from 'lucide-react'
 import type { DashboardSnapshot, DhcpClient, TelemetryPoint } from '../types/dashboard'
-import { formatMbps, formatShortUptime } from '../utils/format'
+import { formatMbps, formatShortUptime, pickActiveWan } from '../utils/format'
 import { DualThroughputChart, Sparkline } from './Charts'
+import { CellularCard } from './CellularCard'
 
 interface NetworkViewProps {
   snapshot: DashboardSnapshot
   history: TelemetryPoint[]
   searchQuery: string
+  routerUrl?: string
+  onRefresh?: () => void
+  isRefreshing?: boolean
+  onReconnectLte?: () => Promise<void>
+  reconnectingLte?: boolean
   onTrustDevice?: (client: DhcpClient) => Promise<void>
   onUntrustDevice?: (mac: string) => Promise<void>
   onTrustAllDevices?: () => Promise<void>
@@ -50,6 +56,11 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   snapshot,
   history,
   searchQuery,
+  routerUrl,
+  onRefresh,
+  isRefreshing,
+  onReconnectLte,
+  reconnectingLte,
   onTrustDevice,
   onUntrustDevice,
   onTrustAllDevices,
@@ -88,7 +99,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
 
   const activeCount = clients.filter((c) => c.active).length
   const untrustedCount = clients.filter((c) => c.trusted === false).length
-  const wanIface = interfaces.find((i) => i.id === 'wan')
+  const wanIface = pickActiveWan(interfaces)
 
   return (
     <div className="space-y-5">
@@ -103,7 +114,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               Router Up <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">{formatShortUptime(snapshot.system.uptimeSeconds)}</span>
               {wanIface && (
                 <>
-                  {' '}· WAN Up{' '}
+                  {' '}· {wanIface.name} Up{' '}
                   <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
                     {formatShortUptime(wanIface.uptimeSeconds)}
                   </span>
@@ -290,14 +301,35 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
         </section>
       )}
 
+      {/* LTE / Cellular Modem Card */}
+      {snapshot.cellular?.present && (
+        <CellularCard
+          cellular={snapshot.cellular}
+          routerUrl={routerUrl}
+          luciPaths={snapshot.luciPaths}
+          onRefresh={onRefresh}
+          isRefreshing={isRefreshing}
+          onReconnectLte={onReconnectLte}
+          reconnecting={reconnectingLte}
+        />
+      )}
+
       {/* Interfaces Bento Grid */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {filteredInterfaces.map((iface) => (
+        {filteredInterfaces.map((iface) => {
+          const isCellularIface = Boolean(
+            snapshot.cellular?.present &&
+              (iface.id === snapshot.cellular.interfaceName ||
+                /modem|qmi|mbim/i.test(iface.protocol))
+          )
+          return (
           <div key={iface.id} className="glass-panel glass-panel-hover rounded-3xl p-5">
             <div className="flex items-start justify-between">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
-                  {iface.id === 'wwan' ? (
+                  {iface.id === 'wwan' ||
+                  iface.id === 'wan4' ||
+                  /modem|qmi|mbim|lte/i.test(iface.protocol) ? (
                     <Radio className="h-5 w-5" />
                   ) : iface.id === 'lan' ? (
                     <Wifi className="h-5 w-5" />
@@ -306,13 +338,19 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                   )}
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
                       {iface.name}
                     </h4>
                     <span className="font-mono-tabular rounded-md bg-slate-900/[0.05] px-1.5 py-0.5 text-[10px] text-slate-500 dark:bg-white/10 dark:text-slate-300">
                       {iface.device}
                     </span>
+                    {isCellularIface && snapshot.cellular && (
+                      <span className="font-mono-tabular rounded-md bg-cyan-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300">
+                        {snapshot.cellular.model} · {snapshot.cellular.accessTech} {snapshot.cellular.signalQuality}%
+                        {snapshot.cellular.rsrp !== null ? ` · ${snapshot.cellular.rsrp} dBm` : ''}
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">{iface.protocol}</p>
                 </div>
@@ -373,7 +411,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               {iface.mac && <span className="font-mono-tabular text-slate-400">{iface.mac}</span>}
             </div>
           </div>
-        ))}
+          )
+        })}
       </div>
 
       {/* DHCP Leases & Active Clients Table */}
@@ -426,7 +465,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                   className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                     clientFilter === tab.id
                       ? 'bg-white text-slate-900 shadow-xs dark:bg-white/15 dark:text-white'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white'
                   }`}
                 >
                   {tab.label}

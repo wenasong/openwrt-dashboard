@@ -24,6 +24,7 @@ import {
   pingIpAddress,
   pingMiniServer,
   rebootRouterDevice,
+  reconnectLteModem,
   reconnectRouterWan,
   releaseRouterRam,
   saveSettings,
@@ -32,6 +33,8 @@ import {
   untrustClientDevice,
 } from './services/api'
 import { generateFallbackSnapshot } from './services/mockData'
+import { getActiveRouterOrigin } from './services/routerLinks'
+import { pickActiveWan } from './utils/format'
 import { LoginView } from './components/LoginView'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
@@ -73,6 +76,7 @@ export const App: React.FC = () => {
   const [liveError, setLiveError] = useState<string | undefined>()
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [releasingRam, setReleasingRam] = useState(false)
+  const [reconnectingLte, setReconnectingLte] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -86,9 +90,9 @@ export const App: React.FC = () => {
     try {
       const saved = localStorage.getItem(THEME_STORAGE_KEY)
       if (saved === 'light' || saved === 'dark' || saved === 'auto') return saved
-      return 'auto'
+      return 'dark'
     } catch {
-      return 'auto'
+      return 'dark'
     }
   })
 
@@ -194,7 +198,7 @@ export const App: React.FC = () => {
     if (finalSnapshot.source === 'live') {
       setServers(finalSnapshot.servers)
       setCameras(finalSnapshot.cameras)
-      const wan = finalSnapshot.interfaces.find((i) => i.id === 'wan') ?? finalSnapshot.interfaces[0]
+      const wan = pickActiveWan(finalSnapshot.interfaces)
       const memPct = Math.round(
         (finalSnapshot.memory.usedMb / Math.max(finalSnapshot.memory.totalMb, 1)) * 100
       )
@@ -395,6 +399,14 @@ export const App: React.FC = () => {
     showToast(res.message)
   }
 
+  const handleReconnectLte = async () => {
+    setReconnectingLte(true)
+    const res = await reconnectLteModem(settingsRef.current)
+    showToast(res.message)
+    await pollNow(true)
+    setReconnectingLte(false)
+  }
+
   const handleRebootRouter = async () => {
     const res = await rebootRouterDevice(settingsRef.current)
     showToast(res.message)
@@ -473,7 +485,7 @@ export const App: React.FC = () => {
   }
 
   if (authState === 'unauthenticated') {
-    const routerHost = settings.routerUrl.replace(/^https?:\/\//, '') || '192.168.1.1'
+    const routerHost = getActiveRouterOrigin(settings.routerUrl).replace(/^https?:\/\//, '')
     return (
       <LoginView
         onLogin={handleLogin}
@@ -555,6 +567,10 @@ export const App: React.FC = () => {
               }
               onReleaseRam={handleReleaseRam}
               releasingRam={releasingRam}
+              onRefresh={() => void pollNow(true)}
+              isRefreshing={isRefreshing}
+              onReconnectLte={handleReconnectLte}
+              reconnectingLte={reconnectingLte}
               onOpenNetworkPage={() => setSection('network')}
               onOpenServersPage={() => setSection('servers')}
               onInspectServer={(srv) => {
@@ -629,6 +645,11 @@ export const App: React.FC = () => {
                 snapshot={snapshot}
                 history={history}
                 searchQuery={searchQuery}
+                routerUrl={settings.routerUrl}
+                onRefresh={() => void pollNow(true)}
+                isRefreshing={isRefreshing}
+                onReconnectLte={handleReconnectLte}
+                reconnectingLte={reconnectingLte}
                 onTrustDevice={handleTrustDevice}
                 onUntrustDevice={handleUntrustDevice}
                 onTrustAllDevices={handleTrustAllDevices}

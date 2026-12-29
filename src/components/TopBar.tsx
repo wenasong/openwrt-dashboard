@@ -499,7 +499,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             className={`relative flex h-8 w-8 items-center justify-center rounded-xl border transition-colors ${
               unreadAlerts.length > 0
                 ? 'border-amber-400/60 bg-amber-500/12 text-amber-600 dark:text-amber-400'
-                : 'border-slate-200/80 bg-white/70 text-slate-600 hover:bg-white hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300'
+                : 'border-slate-200/80 bg-white/70 text-slate-600 hover:bg-white hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-sky-400'
             }`}
             aria-label="System alerts"
           >

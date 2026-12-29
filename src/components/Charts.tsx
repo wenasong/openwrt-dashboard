@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useId } from 'react'
 
 interface SparklineProps {
   values: number[]
@@ -17,7 +17,9 @@ export const Sparkline: React.FC<SparklineProps> = ({
   min = 0,
   fillOpacity = 0.16,
 }) => {
-  const safeValues = values.length > 1 ? values : [0, ...values, 0]
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const cleaned = values.map((v) => (Number.isFinite(v) ? v : 0))
+  const safeValues = cleaned.length > 1 ? cleaned : [0, ...cleaned, 0]
   const width = 200
   const peak = max !== undefined ? max : Math.max(...safeValues, 1)
   const floor = Math.min(min, ...safeValues)
@@ -35,7 +37,7 @@ export const Sparkline: React.FC<SparklineProps> = ({
     .join(' ')
 
   const areaPath = `${linePath} L ${width} ${height} L 0 ${height} Z`
-  const gradId = `spark-${color.replace(/[^a-zA-Z0-9]/g, '')}-${height}`
+  const gradId = `spark-${uid}`
 
   return (
     <svg
@@ -83,9 +85,14 @@ export const DualThroughputChart: React.FC<DualAreaChartProps> = ({
   txValues,
   height = 128,
 }) => {
-  const count = Math.max(rxValues.length, txValues.length, 2)
-  const rx = rxValues.length > 1 ? rxValues : [0, 0]
-  const tx = txValues.length > 1 ? txValues : [0, 0]
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const rxGradId = `rxGrad-${uid}`
+  const txGradId = `txGrad-${uid}`
+  const rxClean = rxValues.map((v) => (Number.isFinite(v) ? Math.max(0, v) : 0))
+  const txClean = txValues.map((v) => (Number.isFinite(v) ? Math.max(0, v) : 0))
+  const count = Math.max(rxClean.length, txClean.length, 2)
+  const rx = rxClean.length > 1 ? rxClean : [0, 0]
+  const tx = txClean.length > 1 ? txClean : [0, 0]
   const width = 460
   const maxVal = Math.max(...rx, ...tx, 10) * 1.15
   const padY = 8
@@ -114,11 +121,11 @@ export const DualThroughputChart: React.FC<DualAreaChartProps> = ({
       preserveAspectRatio="none"
     >
       <defs>
-        <linearGradient id="rxGrad" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={rxGradId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.26" />
           <stop offset="100%" stopColor="#0ea5e9" stopOpacity="0" />
         </linearGradient>
-        <linearGradient id="txGrad" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={txGradId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#6366f1" stopOpacity="0.22" />
           <stop offset="100%" stopColor="#6366f1" stopOpacity="0" />
         </linearGradient>
@@ -135,8 +142,8 @@ export const DualThroughputChart: React.FC<DualAreaChartProps> = ({
           strokeDasharray="4 4"
         />
       ))}
-      <path d={rxPaths.area} fill="url(#rxGrad)" />
-      <path d={txPaths.area} fill="url(#txGrad)" />
+      <path d={rxPaths.area} fill={`url(#${rxGradId})`} />
+      <path d={txPaths.area} fill={`url(#${txGradId})`} />
       <path
         d={rxPaths.line}
         fill="none"
@@ -176,7 +183,8 @@ export const RingGauge: React.FC<RingGaugeProps> = ({
   label,
   sublabel,
 }) => {
-  const clamped = Math.max(0, Math.min(100, percent))
+  const safePercent = Number.isFinite(percent) ? percent : 0
+  const clamped = Math.max(0, Math.min(100, safePercent))
   const radius = (size - strokeWidth) / 2
   const circumference = 2 * Math.PI * radius
   const offset = circumference - (clamped / 100) * circumference

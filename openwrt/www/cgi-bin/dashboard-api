@@ -25,9 +25,42 @@ local CPU_STATE_FILE = "/tmp/dashboard-cpu.json"
 local PROC_CPU_STATE_FILE = "/tmp/dashboard-proc-cpu.json"
 local PROBE_CACHE_FILE = "/tmp/dashboard-probes-cache.json"
 local PROBE_CACHE_TTL = 8
+local CELLULAR_CACHE_FILE = "/tmp/dashboard-cellular.json"
+local CELLULAR_CACHE_TTL = 10
 local SESSION_DIR = "/tmp/dashboard-sessions"
 local AUTH_FAIL_FILE = "/tmp/dashboard-auth-fail.json"
 local SESSION_TTL = 86400
+local MAX_BODY_BYTES = 1048576
+
+local function init_rng()
+	local seed = math.floor(os.time()) % 1000000000
+	local f = io.open("/dev/urandom", "rb")
+	if f then
+		local b = f:read(3)
+		f:close()
+		if b and #b == 3 then
+			seed = (seed + b:byte(1) + b:byte(2) * 256 + b:byte(3) * 65536) % 2147483647
+		end
+	end
+	if ok_nixio_core and nixio and nixio.getpid then
+		seed = (seed + math.floor(nixio.getpid()) * 7919) % 2147483647
+	end
+	math.randomseed(math.floor(seed))
+end
+init_rng()
+
+local PROC_PID = (ok_nixio_core and nixio and nixio.getpid) and tostring(nixio.getpid()) or tostring(math.random(10000, 99999))
+
+local function shell_quote(s)
+	return "'" .. tostring(s or ""):gsub("'", "'\\''") .. "'"
+end
+
+local function read_request_body()
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	if len <= 0 then return "" end
+	if len > MAX_BODY_BYTES then return nil end
+	return io.stdin:read(len) or ""
+end
 
 local function trim(s)
 	if not s then return "" end
@@ -78,23 +111,37 @@ local function detect_luci_paths()
 	local has_mounts = file_exists("/sbin/block")
 		and (system_menu == "" or system_menu:find('"admin/system/mounts"', 1, true) ~= nil)
 	local mounts = has_mounts and "/cgi-bin/luci/admin/system/mounts" or "/cgi-bin/luci/admin/system/system"
+	local has_modemmanager = file_exists("/usr/share/luci/menu.d/luci-proto-modemmanager.json")
+		or file_exists("/usr/share/luci/menu.d/luci-app-modemmanager.json")
 
 	return {
 		routes = routes,
 		syslog = syslog,
 		mounts = mounts,
+		modem = "/cgi-bin/luci/admin/status/modemmanager",
 		hasMounts = has_mounts,
 		hasMwan3 = file_exists("/usr/share/luci/menu.d/luci-app-mwan3.json"),
+		hasModemManager = has_modemmanager,
 		hasWireless = file_exists("/etc/config/wireless"),
 		hasTtyd = file_exists("/usr/bin/ttyd"),
 	}
 end
 
 local function write_file(path, content)
-	local f = io.open(path, "w")
-	if not f then return false end
-	f:write(content)
-	f:close()
+	local tmp = path .. ".tmp." .. PROC_PID
+	local f = io.open(tmp, "w")
+	if f then
+		local ok_w = f:write(content)
+		f:close()
+		if ok_w and os.rename(tmp, path) then
+			return true
+		end
+		os.remove(tmp)
+	end
+	local direct = io.open(path, "w")
+	if not direct then return false end
+	direct:write(content)
+	direct:close()
 	return true
 end
 
@@ -114,7 +161,7 @@ local function run_cmd(cmd)
 	return trim(out)
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "switchPorts", "clients", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents" }
+local ARRAY_KEYS = { "storage", "interfaces", "switchPorts", "clients", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "restored" }
 
 local function fix_empty_arrays(encoded)
 	for _, k in ipairs(ARRAY_KEYS) do
@@ -208,7 +255,7 @@ local function generate_token()
 			return table.concat(hex)
 		end
 	end
-	math.randomseed(os.time() + tonumber(tostring({}):match("0x(%x+)") or "0", 16))
+	math.randomseed(math.floor((os.time() + (tonumber(tostring({}):match("0x(%x+)") or "0", 16) or 0)) % 2147483647))
 	local hex = {}
 	for i = 1, 64 do
 		hex[i] = string.format("%x", math.random(0, 15))
@@ -247,6 +294,22 @@ end
 
 local function create_session(username)
 	os.execute("mkdir -p " .. SESSION_DIR .. " && chmod 700 " .. SESSION_DIR)
+	-- Opportunistically prune expired session files so /tmp stays clean
+	if ok_nixio and nixio_fs and nixio_fs.dir and nixio_fs.stat then
+		local now = os.time()
+		local iter = nixio_fs.dir(SESSION_DIR)
+		if iter then
+			for name in iter do
+				if name:match("^[0-9a-f]+$") and #name == 64 then
+					local p = SESSION_DIR .. "/" .. name
+					local st = nixio_fs.stat(p)
+					if st and st.mtime and (now - st.mtime) > SESSION_TTL then
+						os.remove(p)
+					end
+				end
+			end
+		end
+	end
 	local token = generate_token()
 	local expires = os.time() + SESSION_TTL
 	local path = SESSION_DIR .. "/" .. token
@@ -329,14 +392,17 @@ local function read_cpu_percent()
 	local idle_all = idle + iowait
 
 	local prev = read_json(CPU_STATE_FILE)
-	write_file(CPU_STATE_FILE, cjson.encode({ total = total, idle = idle_all }))
-
-	if not prev or not prev.total or total <= prev.total then return 0 end
+	if not prev or not prev.total or total <= prev.total then
+		local cached_pct = (prev and tonumber(prev.last_pct)) or 0
+		write_file(CPU_STATE_FILE, cjson.encode({ total = total, idle = idle_all, last_pct = cached_pct }))
+		return cached_pct
+	end
 	local diff_total = total - prev.total
 	local diff_idle = idle_all - (prev.idle or 0)
 	local pct = round_int(((diff_total - diff_idle) * 100.0) / diff_total)
-	if pct < 0 then return 0 end
-	if pct > 100 then return 100 end
+	if pct < 0 then pct = 0 end
+	if pct > 100 then pct = 100 end
+	write_file(CPU_STATE_FILE, cjson.encode({ total = total, idle = idle_all, last_pct = pct }))
 	return pct
 end
 
@@ -396,7 +462,7 @@ local function read_hwmon_zones()
 	return zones
 end
 
-local function read_thermal_zones()
+local function read_thermals()
 	local zones = {}
 	local labels = { [0] = "Z0", [1] = "Z1", [2] = "Z2", [3] = "Z3" }
 	for i = 0, 7 do
@@ -411,37 +477,22 @@ local function read_thermal_zones()
 			}
 		end
 	end
-	if #zones == 0 then
-		for _, z in ipairs(read_hwmon_zones()) do
-			zones[#zones + 1] = { id = z.id, label = z.label, tempC = z.tempC }
-		end
+	if #zones > 0 then
+		return zones[1].tempC, zones
 	end
-	return zones
-end
 
-local function read_temp_c()
-	local direct = {
-		"/sys/class/thermal/thermal_zone0/temp",
-		"/sys/class/thermal/thermal_zone1/temp",
-	}
-	for _, z in ipairs(direct) do
-		local raw = trim(read_file(z) or "")
-		local n = tonumber(raw)
-		if n and n > 0 then
-			return n > 1000 and round_int(n / 1000.0) or round_int(n)
-		end
-	end
 	-- Prefer CPU coretemp sensor over Wi-Fi radio sensor on x86/Atom platforms
 	local hwzones = read_hwmon_zones()
 	local cpu_max = 0
 	for _, z in ipairs(hwzones) do
+		zones[#zones + 1] = { id = z.id, label = z.label, tempC = z.tempC }
 		if z._hw == "coretemp" or z._hw == "k10temp" or z._hw == "acpitz" then
 			if z.tempC > cpu_max then cpu_max = z.tempC end
 		end
 	end
-	if cpu_max > 0 then return cpu_max end
-	if #hwzones > 0 then return hwzones[1].tempC end
-	return 0
+	if cpu_max > 0 then return cpu_max, zones end
+	if #zones > 0 then return zones[1].tempC, zones end
+	return 0, zones
 end
 
 local function read_memory(sys_info)
@@ -493,13 +544,16 @@ local function file_mtime(path)
 	return nil
 end
 
-local function read_isp()
+local function read_isp(force)
 	local now = os.time()
 	local mtime = file_mtime(ISP_CACHE_FILE)
-	if mtime and (now - mtime) < 600 then
+	if not force and mtime then
 		local cached = read_json(ISP_CACHE_FILE)
 		if cached and cached.publicIp then
-			return cached
+			local ttl = (cached.publicIp ~= "Unavailable" and cached.publicIp ~= "") and 600 or 30
+			if (now - mtime) < ttl then
+				return cached
+			end
 		end
 	end
 
@@ -654,7 +708,7 @@ local function probe_isp_health(net_dump, force)
 		targets[3] = { id = "quad9", label = "Quad9 DNS", host = "9.9.9.9" }
 	end
 
-	local tag = tostring(now) .. "_" .. tostring(math.random(1000, 9999))
+	local tag = tostring(now) .. "_" .. PROC_PID .. "_" .. tostring(math.random(1000, 9999))
 	local prefix = "/tmp/dash_isp_" .. tag .. "_"
 	local cmds = {}
 	for i, t in ipairs(targets) do
@@ -669,7 +723,7 @@ local function probe_isp_health(net_dump, force)
 		local raw = read_file(prefix .. i .. ".out") or ""
 		os.remove(prefix .. i .. ".out")
 		local loss = tonumber(raw:match("(%d+)%%%s+packet loss")) or 100
-		local min_s, avg_s, max_s = raw:match("round%-trip min/avg/max = ([0-9%.]+)/([0-9%.]+)/([0-9%.]+)")
+		local min_s, avg_s, max_s = raw:match("min/avg/max[^=]*=%s*([0-9%.]+)/([0-9%.]+)/([0-9%.]+)")
 		local min_ms = tonumber(min_s) or 0
 		local avg_ms = tonumber(avg_s) or 0
 		local max_ms = tonumber(max_s) or 0
@@ -970,7 +1024,7 @@ local function read_clients()
 		flush_iw()
 
 		for _, ap in ipairs(ap_list) do
-			local dump = run_cmd("iw dev " .. ap.ifname .. " station dump 2>/dev/null")
+			local dump = run_cmd("iw dev " .. shell_quote(ap.ifname) .. " station dump 2>/dev/null")
 			local st_mac = nil
 			for line in dump:gmatch("[^\n]+") do
 				local m = line:match("^Station%s+([0-9a-fA-F:]+)")
@@ -1121,10 +1175,11 @@ local function read_processes(cpu_cores)
 						cpu_pct = tonumber(string.format("%.1f", cpu_pct))
 					end
 				end
+				local clean_cmd = trim(cmd):gsub("dash_sid=[0-9a-f]+", "dash_sid=[redacted]")
 				all[#all + 1] = {
 					pid = pid_num,
 					user = user,
-					command = trim(cmd),
+					command = clean_cmd,
 					cpuPercent = cpu_pct,
 					memMb = parse_vsz_mb(vsz),
 					state = state,
@@ -1159,19 +1214,30 @@ local function read_logs()
 	for i = #lines, 1, -1 do
 		local line = lines[i]
 		idx = idx + 1
-		local low = string.lower(line)
+		local ts, fac_sev, daemon, msg = line:match("^(%S+%s+%S+%s+%d+%s+[%d:]+%s+%d+)%s+(%S+)%s+([^:]+):%s*(.*)$")
+		local sev_low = string.lower(fac_sev or "")
+		local msg_low = string.lower(msg or line)
 		local lvl = "info"
-		if low:find("err") or low:find("crit") or low:find("alert") or low:find("emerg") then
+		if sev_low:find("%.err") or sev_low:find("%.crit") or sev_low:find("%.alert") or sev_low:find("%.emerg") then
 			lvl = "err"
-		elseif low:find("warn") then
+		elseif sev_low:find("%.warn") then
 			lvl = "warn"
+		elseif fac_sev == nil then
+			if msg_low:find("error") or msg_low:find("crit") or msg_low:find("emerg") then
+				lvl = "err"
+			elseif msg_low:find("warn") then
+				lvl = "warn"
+			end
 		end
-		local ts, _, daemon, msg = line:match("^(%S+%s+%S+%s+%d+%s+[%d:]+%s+%d+)%s+(%S+)%s+([^:]+):%s*(.*)$")
+		local d_clean = daemon and trim(daemon) or "system"
+		if d_clean:match("^%[%d+%]$") and msg and (msg:find("%[modem") or msg:find("ModemManager")) then
+			d_clean = "ModemManager" .. d_clean
+		end
 		entries[#entries + 1] = {
 			id = "l-" .. tostring(idx),
 			timestamp = ts or "",
 			level = lvl,
-			daemon = daemon and trim(daemon) or "system",
+			daemon = d_clean,
 			message = msg and trim(msg) or line,
 		}
 	end
@@ -1189,7 +1255,7 @@ end
 local function probe_servers_parallel(servers)
 	if not servers or #servers == 0 then return {} end
 
-	local tag = tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
+	local tag = tostring(os.time()) .. "_" .. PROC_PID .. "_" .. tostring(math.random(1000, 9999))
 	local prefix = "/tmp/dash_probe_" .. tag .. "_"
 	local cmds = {}
 
@@ -1303,7 +1369,7 @@ end
 local function probe_cameras_parallel(cameras)
 	if not cameras or #cameras == 0 then return {} end
 
-	local tag = tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
+	local tag = tostring(os.time()) .. "_" .. PROC_PID .. "_" .. tostring(math.random(1000, 9999))
 	local prefix = "/tmp/dash_cam_" .. tag .. "_"
 	local cmds = {}
 
@@ -1351,6 +1417,570 @@ local function probe_cameras_parallel(cameras)
 	return results
 end
 
+local function clean_mm_str(v)
+	if type(v) ~= "string" then return "" end
+	v = trim(v)
+	if v == "" or v == "--" or v == "/" then return "" end
+	return v
+end
+
+local function clean_mm_num(v)
+	if v == nil or v == cjson.null then return cjson.null end
+	local n = tonumber(v)
+	if not n then return cjson.null end
+	return tonumber(string.format("%.1f", n))
+end
+
+local function find_cellular_interface(net_dump)
+	local ifaces = (net_dump and net_dump.interface) or {}
+	local cellular_protos = {
+		modemmanager = true,
+		qmi = true,
+		mbim = true,
+		ncm = true,
+		["3g"] = true,
+	}
+	for _, iface in ipairs(ifaces) do
+		if iface.proto and cellular_protos[string.lower(tostring(iface.proto))] then
+			return iface
+		end
+	end
+	for _, name in ipairs({ "wan4", "wwan", "lte", "modem" }) do
+		for _, iface in ipairs(ifaces) do
+			if iface.interface == name then
+				return iface
+			end
+		end
+	end
+	return nil
+end
+
+local function read_uci_iface_option(iface_name, opt_name)
+	if not iface_name or iface_name == "" then return "" end
+	local cfg = read_file("/etc/config/network") or ""
+	local cur_sec = nil
+	for line in cfg:gmatch("[^\n]+") do
+		local sec = line:match("^config%s+interface%s+['\"]?([^'\"%s]+)['\"]?")
+		if sec then
+			cur_sec = sec
+		elseif cur_sec == iface_name then
+			local val = line:match("^%s*option%s+" .. opt_name .. "%s+['\"]([^'\"]+)['\"]")
+				or line:match("^%s*option%s+" .. opt_name .. "%s+(%S+)")
+			if val then return trim(val) end
+		end
+	end
+	return ""
+end
+
+local function read_mwan3_role(iface_name, iface_up, mwan3_status)
+	if not iface_name or iface_name == "" then
+		return iface_up and "Active" or "Standby"
+	end
+	local has_mwan3 = file_exists("/etc/config/mwan3")
+	if not has_mwan3 then
+		return iface_up and "Active" or "Standby"
+	end
+
+	-- Determine active policy traffic from ubus mwan3 status if available
+	if type(mwan3_status) == "table" and type(mwan3_status.policies) == "table" then
+		local v4 = mwan3_status.policies.ipv4
+		if type(v4) == "table" then
+			local pol = v4.balanced or v4.wan_wanb
+			if type(pol) == "table" then
+				for _, entry in ipairs(pol) do
+					if type(entry) == "table" and entry.interface == iface_name and (tonumber(entry.percent) or 0) > 0 then
+						return "Active Failover"
+					end
+				end
+			end
+		end
+	end
+
+	-- Inspect /etc/config/mwan3 member metrics for this interface (lowest metric used in balanced/wan_wanb)
+	local cfg = read_file("/etc/config/mwan3") or ""
+	local cur_type, cur_name = nil, nil
+	local members = {}
+	local policy_members = {}
+	for line in cfg:gmatch("[^\n]+") do
+		local t, n = line:match("^config%s+(%S+)%s+['\"]?([^'\"%s]+)['\"]?")
+		if t then
+			cur_type, cur_name = t, n
+			if t == "member" then members[n] = {} end
+			if t == "policy" then policy_members[n] = {} end
+		elseif cur_type == "member" and members[cur_name] then
+			local k, v = line:match("^%s*option%s+(%S+)%s+['\"]?([^'\"%s]+)['\"]?")
+			if k and v then members[cur_name][k] = v end
+		elseif cur_type == "policy" and policy_members[cur_name] then
+			local v = line:match("^%s*list%s+use_member%s+['\"]?([^'\"%s]+)['\"]?")
+			if v then policy_members[cur_name][#policy_members[cur_name] + 1] = v end
+		end
+	end
+
+	local best_metric = nil
+	local check_policies = { "balanced", "wan_wanb" }
+	for _, pname in ipairs(check_policies) do
+		for _, mname in ipairs(policy_members[pname] or {}) do
+			local m = members[mname]
+			if m and m.interface == iface_name then
+				local met = tonumber(m.metric)
+				if met and (not best_metric or met < best_metric) then
+					best_metric = met
+				end
+			end
+		end
+	end
+	if not best_metric then
+		for _, m in pairs(members) do
+			if m.interface == iface_name then
+				local met = tonumber(m.metric)
+				if met and (not best_metric or met < best_metric) then
+					best_metric = met
+				end
+			end
+		end
+	end
+
+	local mwan_if = (type(mwan3_status) == "table" and type(mwan3_status.interfaces) == "table")
+		and mwan3_status.interfaces[iface_name] or nil
+	local mwan_online = (type(mwan_if) == "table" and mwan_if.status == "online")
+
+	if best_metric and best_metric > 1 then
+		if mwan_online or iface_up then return "Failover (Online)" end
+		return "Failover"
+	elseif best_metric == 1 then
+		if mwan_online or iface_up then return "Primary (Online)" end
+		return "Primary"
+	end
+	return (mwan_online or iface_up) and "Online" or "Standby"
+end
+
+local function normalize_access_tech(raw)
+	local s = string.lower(clean_mm_str(raw))
+	if s == "" then return "" end
+	if s:find("5gnr") or s == "5g" or s == "nr" then return "5GNR" end
+	if s:find("lte") or s == "4g" then return "LTE" end
+	if s:find("hspa%-plus") or s:find("hspa%+") then return "HSPA+" end
+	if s:find("hsdpa") or s:find("hsupa") or s:find("hspa") then return "HSPA" end
+	if s:find("umts") or s == "3g" then return "UMTS" end
+	if s:find("edge") then return "EDGE" end
+	if s:find("gprs") then return "GPRS" end
+	if s:find("gsm") or s == "2g" then return "GSM" end
+	return string.upper(s)
+end
+
+local function format_band_token(b)
+	local s = string.lower(clean_mm_str(b))
+	local n = s:match("^eutran%-(%d+)$")
+	if n then return "B" .. n end
+	n = s:match("^ngran%-(%d+)$")
+	if n then return "n" .. n end
+	n = s:match("^utran%-(%d+)$")
+	if n then return "3G-B" .. n end
+	return s ~= "" and string.upper(s) or ""
+end
+
+local function summarize_bands(bands, current_modes, access_tech)
+	if type(bands) ~= "table" or #bands == 0 then
+		return access_tech ~= "Unknown" and ("Auto (" .. access_tech .. ")") or ""
+	end
+	if #bands == 1 then
+		return format_band_token(bands[1])
+	end
+	if #bands <= 4 then
+		local parts = {}
+		for _, b in ipairs(bands) do
+			local fb = format_band_token(b)
+			if fb ~= "" then parts[#parts + 1] = fb end
+		end
+		return table.concat(parts, ", ")
+	end
+	local lte_cnt, nr_cnt = 0, 0
+	for _, b in ipairs(bands) do
+		local s = string.lower(tostring(b))
+		if s:match("^eutran%-") then lte_cnt = lte_cnt + 1
+		elseif s:match("^ngran%-") then nr_cnt = nr_cnt + 1 end
+	end
+	if nr_cnt > 0 and access_tech == "5GNR" then
+		return "Auto (5G / " .. tostring(nr_cnt) .. " bands)"
+	elseif lte_cnt > 0 then
+		return "Auto (LTE / " .. tostring(lte_cnt) .. " bands)"
+	end
+	local cm = clean_mm_str(current_modes)
+	if cm ~= "" then return cm end
+	return "Auto (" .. tostring(#bands) .. " bands)"
+end
+
+local function query_cellular_raw()
+	-- Prefer /usr/bin/cellular-status when available (single batched collector)
+	if file_exists("/usr/bin/cellular-status") then
+		local raw = run_cmd("/usr/bin/cellular-status 2>/dev/null")
+		if raw ~= "" then
+			local ok, parsed = pcall(cjson.decode, raw)
+			if ok and type(parsed) == "table" and parsed.present ~= nil then
+				return parsed
+			end
+		end
+	end
+
+	-- Generic OpenWrt ModemManager fallback via mmcli
+	if not file_exists("/usr/bin/mmcli") then
+		return { present = false }
+	end
+
+	local modem_raw = run_cmd("/usr/bin/mmcli -m any -J 2>/dev/null")
+	local modem_idx = "any"
+	if modem_raw == "" then
+		local list_out = run_cmd("/usr/bin/mmcli -L 2>/dev/null")
+		local idx = list_out:match("/Modem/(%d+)")
+		if not idx then
+			return { present = false }
+		end
+		modem_idx = idx
+		modem_raw = run_cmd("/usr/bin/mmcli -m " .. idx .. " -J 2>/dev/null")
+	end
+
+	local ok_m, modem_obj = pcall(cjson.decode, modem_raw)
+	if not ok_m or type(modem_obj) ~= "table" or type(modem_obj.modem) ~= "table" then
+		return { present = false }
+	end
+
+	if not file_exists("/tmp/.cellular_sig_init") then
+		os.execute("/usr/bin/mmcli -m " .. modem_idx .. " --signal-setup=5 >/dev/null 2>&1 && touch /tmp/.cellular_sig_init")
+	end
+
+	local sig_obj, sim_obj, bearer_obj = {}, {}, {}
+	local sig_raw = run_cmd("/usr/bin/mmcli -m " .. modem_idx .. " --signal-get -J 2>/dev/null")
+	if sig_raw ~= "" then
+		local ok_s, s = pcall(cjson.decode, sig_raw)
+		if ok_s and type(s) == "table" then sig_obj = s end
+	end
+
+	local sim_path = clean_mm_str((modem_obj.modem.generic or {}).sim)
+	local sim_target = (sim_path ~= "") and shell_quote(sim_path) or "any"
+	local sim_raw = run_cmd("/usr/bin/mmcli -i " .. sim_target .. " -J 2>/dev/null")
+	if sim_raw ~= "" then
+		local ok_sim, sm = pcall(cjson.decode, sim_raw)
+		if ok_sim and type(sm) == "table" then sim_obj = sm end
+	end
+
+	local bearers = (modem_obj.modem.generic or {}).bearers
+	if type(bearers) == "table" and #bearers > 0 and clean_mm_str(bearers[1]) ~= "" then
+		local b_raw = run_cmd("/usr/bin/mmcli -b " .. shell_quote(bearers[1]) .. " -J 2>/dev/null")
+		if b_raw ~= "" then
+			local ok_b, b = pcall(cjson.decode, b_raw)
+			if ok_b and type(b) == "table" then bearer_obj = b end
+		end
+	end
+
+	return {
+		present = true,
+		modem = modem_obj,
+		sim = sim_obj,
+		signal = sig_obj,
+		bearer = bearer_obj,
+	}
+end
+
+local function merge_cellular_net(cell, net_dump, rates, mwan3_status)
+	local c_iface = find_cellular_interface(net_dump)
+	local iface_name = (c_iface and c_iface.interface) or (cell.interfaceName ~= "" and cell.interfaceName) or "wan4"
+	local iface_up = (c_iface and c_iface.up == true) or false
+	local ipv4 = ""
+	if c_iface and type(c_iface["ipv4-address"]) == "table" and #c_iface["ipv4-address"] > 0 then
+		local addr = c_iface["ipv4-address"][1].address
+		if addr then ipv4 = tostring(addr) end
+	end
+	if ipv4 == "" and cell._bearerIpv4 and cell._bearerIpv4 ~= "" then
+		ipv4 = cell._bearerIpv4
+	end
+
+	local net_dev = nil
+	if c_iface then
+		net_dev = c_iface.l3_device or c_iface.device
+	end
+	if (not net_dev or not rates[net_dev]) and cell._netPort and rates[cell._netPort] then
+		net_dev = cell._netPort
+	end
+	if (not net_dev or not rates[net_dev]) and rates["wwan0"] then
+		net_dev = "wwan0"
+	end
+	local r = (net_dev and rates[net_dev]) or { rxMbps = 0, txMbps = 0, rxTotalGb = 0, txTotalGb = 0 }
+
+	cell.interfaceName = iface_name
+	cell.interfaceUp = iface_up
+	cell.ipv4 = ipv4
+	cell.rxMbps = r.rxMbps
+	cell.txMbps = r.txMbps
+	cell.rxTotalGb = r.rxTotalGb
+	cell.txTotalGb = r.txTotalGb
+	cell.mwanRole = read_mwan3_role(iface_name, iface_up, mwan3_status)
+	cell._bearerIpv4 = nil
+	cell._netPort = nil
+	return cell, c_iface
+end
+
+local function read_cellular(net_dump, rates, force, mwan3_status)
+	local now = os.time()
+	local mtime = file_mtime(CELLULAR_CACHE_FILE)
+	if not force and mtime and (now - mtime) < CELLULAR_CACHE_TTL then
+		local cached = read_json(CELLULAR_CACHE_FILE)
+		if type(cached) == "table" and cached.present ~= nil then
+			local merged = merge_cellular_net(cached, net_dump, rates, mwan3_status)
+			return merged
+		end
+	end
+
+	local now_hms = run_cmd('date "+%H:%M:%S"')
+	local raw = query_cellular_raw()
+
+	if not raw or raw.present ~= true or type(raw.modem) ~= "table" or type(raw.modem.modem) ~= "table" then
+		local absent = {
+			present = false,
+			modemIndex = "",
+			model = "",
+			manufacturer = "",
+			firmware = "",
+			imei = "",
+			state = "absent",
+			powerState = "off",
+			accessTech = "Unknown",
+			band = "",
+			operatorName = "",
+			operatorCode = "",
+			simPresent = false,
+			simState = "Absent",
+			simIccid = "",
+			simOperator = "",
+			signalQuality = 0,
+			rssi = cjson.null,
+			rsrp = cjson.null,
+			rsrq = cjson.null,
+			sinr = cjson.null,
+			apn = "",
+			interfaceName = "",
+			interfaceUp = false,
+			ipv4 = "",
+			rxMbps = 0,
+			txMbps = 0,
+			rxTotalGb = 0,
+			txTotalGb = 0,
+			mwanRole = "Standby",
+			statusNote = "No cellular modem detected",
+			updatedAt = now_hms,
+		}
+		merge_cellular_net(absent, net_dump, rates, mwan3_status)
+		write_file(CELLULAR_CACHE_FILE, cjson.encode(absent))
+		return absent
+	end
+
+	local m = raw.modem.modem
+	local gen = type(m.generic) == "table" and m.generic or {}
+	local g3 = type(m["3gpp"]) == "table" and m["3gpp"] or {}
+	local eps = type(g3.eps) == "table" and g3.eps or {}
+	local init_b = type(eps["initial-bearer"]) == "table" and eps["initial-bearer"] or {}
+	local init_b_set = type(init_b.settings) == "table" and init_b.settings or {}
+	local sim_root = (type(raw.sim) == "table" and type(raw.sim.sim) == "table") and raw.sim.sim or {}
+	local sim_props = type(sim_root.properties) == "table" and sim_root.properties or {}
+	local sig_root = (type(raw.signal) == "table" and type(raw.signal.modem) == "table" and type(raw.signal.modem.signal) == "table")
+		and raw.signal.modem.signal or {}
+	local bearer_root = (type(raw.bearer) == "table" and type(raw.bearer.bearer) == "table") and raw.bearer.bearer or {}
+	local bearer_props = type(bearer_root.properties) == "table" and bearer_root.properties or {}
+	local bearer_v4 = type(bearer_root["ipv4-config"]) == "table" and bearer_root["ipv4-config"] or {}
+
+	local dbus_path = clean_mm_str(m["dbus-path"])
+	local modem_idx = dbus_path:match("(%d+)$") or "0"
+	local rev_full = clean_mm_str(gen.revision)
+	local firmware = rev_full
+	if #rev_full > 32 or rev_full:lower():find("jenkins") then
+		firmware = rev_full:match("^(%S+)") or rev_full
+	end
+
+	local state = string.lower(clean_mm_str(gen.state))
+	if state == "" then state = "unknown" end
+	local power_state = string.lower(clean_mm_str(gen["power-state"]))
+	if power_state == "" then power_state = "unknown" end
+
+	-- RF Signal metrics (prefer 5GNR -> LTE -> UMTS -> GSM)
+	local s5g = type(sig_root["5g"]) == "table" and sig_root["5g"] or {}
+	local slte = type(sig_root.lte) == "table" and sig_root.lte or {}
+	local sumts = type(sig_root.umts) == "table" and sig_root.umts or {}
+	local sgsm = type(sig_root.gsm) == "table" and sig_root.gsm or {}
+
+	local rsrp = clean_mm_num(s5g.rsrp)
+	if rsrp == cjson.null then rsrp = clean_mm_num(slte.rsrp) end
+	local rsrq = clean_mm_num(s5g.rsrq)
+	if rsrq == cjson.null then rsrq = clean_mm_num(slte.rsrq) end
+	local sinr = clean_mm_num(s5g.snr ~= nil and s5g.snr or s5g.sinr)
+	if sinr == cjson.null then sinr = clean_mm_num(slte.snr ~= nil and slte.snr or slte.sinr) end
+	local rssi = clean_mm_num(s5g.rssi)
+	if rssi == cjson.null then rssi = clean_mm_num(slte.rssi) end
+	if rssi == cjson.null then rssi = clean_mm_num(sumts.rssi) end
+	if rssi == cjson.null then rssi = clean_mm_num(sgsm.rssi) end
+
+	-- Access technology (prefer reported access-technologies, fallback to active RF radio or rejection tech)
+	local access_tech = ""
+	if type(gen["access-technologies"]) == "table" then
+		for _, t in ipairs(gen["access-technologies"]) do
+			local nt = normalize_access_tech(t)
+			if nt == "5GNR" then access_tech = "5GNR"; break
+			elseif nt == "LTE" then access_tech = "LTE"
+			elseif nt ~= "" and access_tech == "" then access_tech = nt end
+		end
+	end
+	if access_tech == "" then
+		if clean_mm_num(s5g.rsrp) ~= cjson.null then access_tech = "5GNR"
+		elseif clean_mm_num(slte.rsrp) ~= cjson.null or clean_mm_num(slte.rssi) ~= cjson.null then access_tech = "LTE"
+		elseif clean_mm_num(sumts.rscp) ~= cjson.null or clean_mm_num(sumts.rssi) ~= cjson.null then access_tech = "UMTS"
+		elseif clean_mm_num(sgsm.rssi) ~= cjson.null then access_tech = "GSM"
+		else access_tech = normalize_access_tech(g3["network-rejection-access-technology"]) end
+	end
+	if access_tech == "" then access_tech = "Unknown" end
+
+	local band = summarize_bands(gen["current-bands"], gen["current-modes"], access_tech)
+
+	local sim_path = clean_mm_str(gen.sim)
+	local sim_iccid = clean_mm_str(sim_props.iccid)
+	local sim_operator = clean_mm_str(sim_props["operator-name"])
+	local sim_present = (sim_path ~= "" or sim_iccid ~= "")
+
+	local unlock_req = string.lower(clean_mm_str(gen["unlock-required"]))
+	local sim_state = "Absent"
+	if sim_present then
+		if unlock_req == "sim-pin" then
+			sim_state = "PIN Required"
+		elseif unlock_req == "sim-puk" then
+			sim_state = "PUK Required"
+		elseif string.lower(clean_mm_str(sim_props.active)) == "yes" then
+			sim_state = "Ready"
+		else
+			sim_state = "Detected"
+		end
+	end
+
+	local op_name = clean_mm_str(g3["operator-name"])
+	if op_name == "" then op_name = sim_operator end
+	local op_code = clean_mm_str(g3["operator-code"])
+	if op_code == "" then op_code = clean_mm_str(sim_props["operator-code"]) end
+
+	local sq_tbl = type(gen["signal-quality"]) == "table" and gen["signal-quality"] or {}
+	local sig_quality = round_int(tonumber(sq_tbl.value) or 0)
+	if sig_quality < 0 then sig_quality = 0 end
+	if sig_quality > 100 then sig_quality = 100 end
+
+	local net_port = ""
+	if type(gen.ports) == "table" then
+		for _, p in ipairs(gen.ports) do
+			local pname = tostring(p):match("^(%S+)%s+%(net%)")
+			if pname then net_port = pname; break end
+		end
+	end
+
+	local c_iface_peek = find_cellular_interface(net_dump)
+	local iface_name_peek = (c_iface_peek and c_iface_peek.interface) or "wan4"
+	local apn = clean_mm_str(bearer_props.apn)
+	if apn == "" then apn = clean_mm_str(init_b_set.apn) end
+	if apn == "" then apn = read_uci_iface_option(iface_name_peek, "apn") end
+
+	local cell = {
+		present = true,
+		modemIndex = modem_idx,
+		model = clean_mm_str(gen.model) ~= "" and clean_mm_str(gen.model) or "Cellular Modem",
+		manufacturer = clean_mm_str(gen.manufacturer),
+		firmware = firmware,
+		imei = clean_mm_str(g3.imei) ~= "" and clean_mm_str(g3.imei) or clean_mm_str(gen["equipment-identifier"]),
+		state = state,
+		powerState = power_state,
+		accessTech = access_tech,
+		band = band,
+		operatorName = op_name,
+		operatorCode = op_code,
+		simPresent = sim_present,
+		simState = sim_state,
+		simIccid = sim_iccid,
+		simOperator = sim_operator,
+		signalQuality = sig_quality,
+		rssi = rssi,
+		rsrp = rsrp,
+		rsrq = rsrq,
+		sinr = sinr,
+		apn = apn,
+		interfaceName = iface_name_peek,
+		interfaceUp = false,
+		ipv4 = "",
+		rxMbps = 0,
+		txMbps = 0,
+		rxTotalGb = 0,
+		txTotalGb = 0,
+		mwanRole = "Standby",
+		statusNote = "",
+		updatedAt = now_hms,
+		_bearerIpv4 = clean_mm_str(bearer_v4.address),
+		_netPort = net_port,
+	}
+
+	local _, c_iface = merge_cellular_net(cell, net_dump, rates, mwan3_status)
+
+	-- Build clear human-readable statusNote when not connected
+	local wan_err = ""
+	local err_src = (c_iface and type(c_iface.errors) == "table" and c_iface.errors)
+		or (type(raw.wan4) == "table" and type(raw.wan4.errors) == "table" and raw.wan4.errors)
+		or {}
+	if #err_src > 0 and type(err_src[1]) == "table" and err_src[1].code then
+		wan_err = tostring(err_src[1].code)
+	end
+	local rej_err = clean_mm_str(g3["network-rejection-error"])
+	local reg_state = string.lower(clean_mm_str(g3["registration-state"]))
+	local fail_reason = clean_mm_str(gen["state-failed-reason"])
+
+	if cell.interfaceUp and state == "connected" then
+		cell.statusNote = ""
+	elseif not sim_present then
+		cell.statusNote = "No SIM card detected in modem slot."
+	elseif sim_state == "PIN Required" or sim_state == "PUK Required" then
+		cell.statusNote = "SIM card is locked (" .. sim_state .. ")."
+	elseif state == "failed" and fail_reason ~= "" then
+		cell.statusNote = "Modem error: " .. fail_reason
+	elseif state == "disabled" then
+		cell.statusNote = "Modem radio is currently disabled."
+	elseif state == "searching" or reg_state == "searching" then
+		local sim_lbl = sim_operator ~= "" and sim_operator or (op_name ~= "" and op_name or "SIM")
+		local extra = ""
+		if rej_err ~= "" then
+			extra = " - network rejected (" .. rej_err .. "; verify SIM activation/data plan or APN" .. (apn ~= "" and (" '" .. apn .. "'") or "") .. ")"
+		elseif wan_err ~= "" then
+			extra = " - " .. wan_err
+		end
+		cell.statusNote = "SIM detected (" .. sim_lbl .. "), searching for network" .. extra .. "."
+	elseif state == "registered" and not cell.interfaceUp then
+		cell.statusNote = "Registered on " .. (op_name ~= "" and op_name or "carrier") .. " - interface " .. cell.interfaceName .. " is down (standby/unconnected)."
+	elseif wan_err ~= "" then
+		cell.statusNote = "Modem interface error: " .. wan_err
+	end
+
+	-- Save cache copy with private helper fields preserved so cache hits still map wwan0/bearer IP cleanly
+	local cache_copy = shallow_copy(cell)
+	cache_copy._bearerIpv4 = clean_mm_str(bearer_v4.address)
+	cache_copy._netPort = net_port
+	write_file(CELLULAR_CACHE_FILE, cjson.encode(cache_copy))
+	return cell
+end
+
+local function sync_alert_cron(enabled)
+	os.execute("mkdir -p /etc/crontabs")
+	local cron_raw = read_file(CRONTAB_FILE) or ""
+	local kept = {}
+	for line in cron_raw:gmatch("[^\n]+") do
+		if not line:find("dashboard%-alert%-monitor") then
+			kept[#kept + 1] = line
+		end
+	end
+	if enabled then
+		kept[#kept + 1] = "*/5 * * * * " .. ALERT_MONITOR_BIN
+	end
+	write_file(CRONTAB_FILE, table.concat(kept, "\n") .. "\n")
+	os.execute("/etc/init.d/cron reload >/dev/null 2>&1")
+end
+
 -- Main CGI dispatcher
 local method = os.getenv("REQUEST_METHOD") or "GET"
 if method == "OPTIONS" then
@@ -1383,8 +2013,11 @@ if action == "login" then
 		os.exit(0)
 	end
 
-	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
-	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local body = read_request_body()
+	if not body then
+		send_json({ ok = false, authenticated = false, error = "Payload too large" }, "413 Payload Too Large")
+		os.exit(0)
+	end
 	local ok, creds = pcall(cjson.decode, body)
 	if not ok or type(creds) ~= "table" then
 		send_json({ ok = false, authenticated = false, error = "Invalid credentials payload" }, "400 Bad Request")
@@ -1430,8 +2063,49 @@ if action == "release_ram" then
 end
 
 if action == "reconnect_wan" then
-	os.execute("(ifup wan >/dev/null 2>&1) &")
-	send_json({ ok = true, message = "WAN reconnect triggered (ifup wan)" })
+	local target_iface = clean_mm_str(q.interface or "")
+	if target_iface ~= "" and not target_iface:match("^[a-zA-Z0-9_]+$") then
+		send_json({ ok = false, error = "Invalid interface name" }, "400 Bad Request")
+		os.exit(0)
+	end
+	if target_iface == "" then
+		local nd = {}
+		if ok_ubus and ubus then
+			local conn = ubus.connect()
+			if conn then
+				nd = conn:call("network.interface", "dump", {}) or {}
+				conn:close()
+			end
+		end
+		local _, _, _, active_wan = find_active_wan(nd)
+		target_iface = (active_wan and active_wan:match("^[a-zA-Z0-9_]+$")) and active_wan or "wan"
+	end
+	os.remove(ISP_CACHE_FILE)
+	os.remove(ISP_HEALTH_CACHE)
+	os.execute("(ifup " .. shell_quote(target_iface) .. " >/dev/null 2>&1) &")
+	send_json({ ok = true, interface = target_iface, message = "WAN reconnect triggered (ifup " .. target_iface .. ")" })
+	os.exit(0)
+end
+
+if action == "reconnect_lte" then
+	if method ~= "POST" then
+		send_json({ ok = false, error = "POST method required" }, "405 Method Not Allowed")
+		os.exit(0)
+	end
+	local nd = {}
+	if ok_ubus and ubus then
+		local conn = ubus.connect()
+		if conn then
+			nd = conn:call("network.interface", "dump", {}) or {}
+			conn:close()
+		end
+	end
+	local c_iface = find_cellular_interface(nd)
+	local target_iface = (c_iface and c_iface.interface and tostring(c_iface.interface):match("^[a-zA-Z0-9_]+$"))
+		and tostring(c_iface.interface) or "wan4"
+	os.remove(CELLULAR_CACHE_FILE)
+	os.execute("(ifdown " .. shell_quote(target_iface) .. " >/dev/null 2>&1; sleep 1; ifup " .. shell_quote(target_iface) .. " >/dev/null 2>&1) &")
+	send_json({ ok = true, interface = target_iface, message = "LTE modem reconnect triggered (" .. target_iface .. ")" })
 	os.exit(0)
 end
 
@@ -1468,8 +2142,11 @@ if action == "export_backup" then
 end
 
 if action == "import_backup" then
-	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
-	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local body = read_request_body()
+	if not body then
+		send_json({ ok = false, error = "Backup payload too large" }, "413 Payload Too Large")
+		os.exit(0)
+	end
 	local ok, parsed = pcall(cjson.decode, body)
 	if not ok or type(parsed) ~= "table" then
 		send_json({ ok = false, error = "Invalid backup JSON" }, "400 Bad Request")
@@ -1487,6 +2164,7 @@ if action == "import_backup" then
 	end
 	if type(parsed.alerts) == "table" then
 		write_file(ALERTS_FILE, cjson.encode(parsed.alerts))
+		sync_alert_cron(parsed.alerts.enabled == true)
 		restored[#restored + 1] = "alerts"
 	end
 	if type(parsed.knownDevices) == "table" then
@@ -1500,9 +2178,8 @@ if action == "import_backup" then
 end
 
 if action == "trust_device" then
-	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
-	local body = len > 0 and (io.stdin:read(len) or "") or ""
-	local ok, payload = pcall(cjson.decode, body)
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
 	if not ok or type(payload) ~= "table" or not payload.mac then
 		send_json({ ok = false, error = "MAC address required" }, "400 Bad Request")
 		os.exit(0)
@@ -1523,9 +2200,8 @@ if action == "trust_device" then
 end
 
 if action == "untrust_device" then
-	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
-	local body = len > 0 and (io.stdin:read(len) or "") or ""
-	local ok, payload = pcall(cjson.decode, body)
+	local body = read_request_body()
+	local ok, payload = pcall(cjson.decode, body or "")
 	if not ok or type(payload) ~= "table" or not payload.mac then
 		send_json({ ok = false, error = "MAC address required" }, "400 Bad Request")
 		os.exit(0)
@@ -1590,33 +2266,25 @@ if action == "get_alerts" then
 end
 
 if action == "save_alerts" then
-	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
-	local body = len > 0 and (io.stdin:read(len) or "") or ""
-	local ok, parsed = pcall(cjson.decode, body)
+	local body = read_request_body()
+	local ok, parsed = pcall(cjson.decode, body or "")
 	if not ok or type(parsed) ~= "table" then
 		send_json({ ok = false, error = "Invalid alert config JSON" }, "400 Bad Request")
 		os.exit(0)
 	end
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(ALERTS_FILE, cjson.encode(parsed))
-	-- Sync cron job cleanly
-	local cron_raw = read_file(CRONTAB_FILE) or ""
-	local kept = {}
-	for line in cron_raw:gmatch("[^\n]+") do
-		if not line:find("dashboard%-alert%-monitor") then
-			kept[#kept + 1] = line
-		end
-	end
-	if parsed.enabled then
-		kept[#kept + 1] = "*/5 * * * * " .. ALERT_MONITOR_BIN
-	end
-	write_file(CRONTAB_FILE, table.concat(kept, "\n") .. "\n")
-	os.execute("/etc/init.d/cron reload >/dev/null 2>&1; sync")
+	sync_alert_cron(parsed.enabled == true)
+	os.execute("sync")
 	send_json({ ok = true })
 	os.exit(0)
 end
 
 if action == "test_alert" then
+	if not file_exists(ALERT_MONITOR_BIN) then
+		send_json({ ok = false, message = "Alert monitor binary not installed at " .. ALERT_MONITOR_BIN }, "500 Internal Server Error")
+		os.exit(0)
+	end
 	local out = run_cmd(ALERT_MONITOR_BIN .. " --test 2>&1")
 	local ok, parsed = pcall(cjson.decode, out)
 	if ok and type(parsed) == "table" then
@@ -1643,31 +2311,39 @@ if action == "ping_server" then
 end
 
 if action == "save_servers" then
-	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
-	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local body = read_request_body()
+	if not body then
+		send_json({ ok = false, error = "Payload too large" }, "413 Payload Too Large")
+		os.exit(0)
+	end
 	local ok, parsed = pcall(cjson.decode, body)
-	if not ok or type(parsed) ~= "table" then
-		send_json({ ok = false, error = "Invalid JSON body" }, "400 Bad Request")
+	if not ok or type(parsed) ~= "table" or (#parsed == 0 and next(parsed) ~= nil) then
+		send_json({ ok = false, error = "Invalid JSON array body" }, "400 Bad Request")
 		os.exit(0)
 	end
 	os.execute("mkdir -p /etc/dashboard")
-	write_file(SERVERS_FILE, fix_empty_arrays(body))
+	write_file(SERVERS_FILE, fix_empty_arrays(cjson.encode(parsed)))
 	os.remove(PROBE_CACHE_FILE)
+	os.execute("sync")
 	send_json({ ok = true, count = #parsed })
 	os.exit(0)
 end
 
 if action == "save_cameras" then
-	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
-	local body = len > 0 and (io.stdin:read(len) or "") or ""
+	local body = read_request_body()
+	if not body then
+		send_json({ ok = false, error = "Payload too large" }, "413 Payload Too Large")
+		os.exit(0)
+	end
 	local ok, parsed = pcall(cjson.decode, body)
-	if not ok or type(parsed) ~= "table" then
-		send_json({ ok = false, error = "Invalid JSON body" }, "400 Bad Request")
+	if not ok or type(parsed) ~= "table" or (#parsed == 0 and next(parsed) ~= nil) then
+		send_json({ ok = false, error = "Invalid JSON array body" }, "400 Bad Request")
 		os.exit(0)
 	end
 	os.execute("mkdir -p /etc/dashboard")
-	write_file(CAMERAS_FILE, fix_empty_arrays(body))
+	write_file(CAMERAS_FILE, fix_empty_arrays(cjson.encode(parsed)))
 	os.remove(PROBE_CACHE_FILE)
+	os.execute("sync")
 	send_json({ ok = true, count = #parsed })
 	os.exit(0)
 end
@@ -1737,11 +2413,11 @@ local function read_switch_ports()
 	local net_cfg = read_file("/etc/config/network") or ""
 	local cur_sec = nil
 	for line in net_cfg:gmatch("[^\n]+") do
-		local sec = line:match("^config%s+interface%s+'([^']+)'")
+		local sec = line:match("^config%s+interface%s+['\"]?([^'\"%s]+)['\"]?")
 		if sec then
 			cur_sec = sec
 		elseif cur_sec and cur_sec:match("^wan") then
-			local dev = line:match("option%s+device%s+'([^']+)'")
+			local dev = line:match("option%s+device%s+['\"]?([^'\"%s]+)['\"]?")
 			if dev and (not wan_devs[dev] or cur_sec == "wan") then wan_devs[dev] = cur_sec end
 		end
 	end
@@ -1773,13 +2449,15 @@ local function read_switch_ports()
 end
 
 -- Overview payload
-local sys_info, sys_board, net_dump = {}, {}, {}
+local sys_info, sys_board, net_dump, mwan3_status = {}, {}, {}, nil
 if ok_ubus and ubus then
 	local conn = ubus.connect()
 	if conn then
 		sys_info = conn:call("system", "info", {}) or {}
 		sys_board = conn:call("system", "board", {}) or {}
 		net_dump = conn:call("network.interface", "dump", {}) or {}
+		local ok_mw, mw = pcall(function() return conn:call("mwan3", "status", {}) end)
+		if ok_mw and type(mw) == "table" then mwan3_status = mw end
 		conn:close()
 	end
 end
@@ -1804,6 +2482,13 @@ for _, iface in ipairs(net_dump.interface or {}) do
 		if iface.interface == "lan" and ipv4_obj and ipv4_obj.address then
 			router_ip = ipv4_obj.address
 		end
+		local gw = nil
+		for _, rt in ipairs(iface.route or {}) do
+			if rt.target == "0.0.0.0" and tonumber(rt.mask) == 0 and rt.nexthop then
+				gw = tostring(rt.nexthop)
+				break
+			end
+		end
 		local r = rates[dev] or { rxMbps = 0, txMbps = 0, rxTotalGb = 0, txTotalGb = 0 }
 		ifaces[#ifaces + 1] = {
 			id = iface.interface,
@@ -1812,6 +2497,7 @@ for _, iface in ipairs(net_dump.interface or {}) do
 			protocol = iface.proto or "static",
 			status = iface.up and "up" or "down",
 			ipv4 = ipv4,
+			gateway = gw,
 			rxMbps = r.rxMbps,
 			txMbps = r.txMbps,
 			rxTotalGb = r.rxTotalGb,
@@ -1845,6 +2531,7 @@ if not probed_servers or not probed_cameras then
 end
 
 local cpu_cores = read_cpu_cores()
+local primary_temp_c, thermal_zones = read_thermals()
 
 local model_name = sys_board.model or "OpenWrt Router"
 if model_name:find("IPQ5018") and read_file("/etc/config/rg_firewall") then
@@ -1855,8 +2542,9 @@ local release = sys_board.release or {}
 
 local payload = {
 	source = "live",
-	isp = read_isp(),
+	isp = read_isp(force_probe),
 	ispHealth = probe_isp_health(net_dump, force_probe),
+	cellular = read_cellular(net_dump, rates, force_probe, mwan3_status),
 	system = {
 		hostname = sys_board.hostname or "OpenWrt",
 		model = model_name,
@@ -1868,8 +2556,8 @@ local payload = {
 		timezone = run_cmd('date "+%Z (UTC%z)"'):gsub("(%d%d)(%d%d)%)$", "%1:%2)"),
 		localTime = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
 		uptimeSeconds = sys_info.uptime or 0,
-		temperatureC = read_temp_c(),
-		thermalZones = read_thermal_zones(),
+		temperatureC = primary_temp_c,
+		thermalZones = thermal_zones,
 		cpuUsagePercent = read_cpu_percent(),
 		cpuCores = cpu_cores,
 		loadAverage = load_avg,

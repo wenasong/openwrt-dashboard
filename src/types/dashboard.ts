@@ -241,10 +241,47 @@ export interface LuciPaths {
   routes: string
   syslog: string
   mounts: string
+  modem?: string
   hasMounts?: boolean
   hasMwan3?: boolean
   hasWireless?: boolean
   hasTtyd?: boolean
+  hasModemManager?: boolean
+}
+
+export interface CellularInfo {
+  present: boolean
+  modemIndex: string
+  model: string
+  manufacturer: string
+  firmware: string
+  imei: string
+  state: string
+  powerState: string
+  accessTech: string
+  band: string
+  operatorName: string
+  operatorCode: string
+  simPresent: boolean
+  simState: string
+  simIccid: string
+  simOperator: string
+  signalQuality: number
+  rssi: number | null
+  rsrp: number | null
+  rsrq: number | null
+  sinr: number | null
+  apn: string
+  interfaceName: string
+  interfaceUp: boolean
+  ipv4: string
+  rxMbps: number
+  txMbps: number
+  rxTotalGb: number
+  txTotalGb: number
+  mwanRole: string
+  statusNote: string
+  updatedAt: string
 }
 
 export interface DashboardSnapshot {
@@ -252,6 +289,7 @@ export interface DashboardSnapshot {
   fetchedAt: string
   isp: IspInfo
   ispHealth?: IspHealthInfo
+  cellular?: CellularInfo
   system: RouterSystemInfo
   memory: MemoryInfo
   storage: StorageMount[]

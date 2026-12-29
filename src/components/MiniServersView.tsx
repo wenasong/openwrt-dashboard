@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import type { ArmMiniServer, DhcpClient, ServerProbeMode, ServerServiceLink } from '../types/dashboard'
 import { formatMb, formatUptime } from '../utils/format'
+import { getActiveRouterOrigin } from '../services/routerLinks'
 import { ServerCard } from './ServerCard'
 import { useSortableGrid } from '../hooks/useSortableGrid'
 
@@ -229,12 +230,7 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
     setPingingId(null)
   }
 
-  const agentOrigin =
-    typeof window !== 'undefined' &&
-    window.location.hostname !== 'localhost' &&
-    window.location.hostname !== '127.0.0.1'
-      ? window.location.origin
-      : 'http://192.168.1.1'
+  const agentOrigin = getActiveRouterOrigin()
   const agentHostPort = agentOrigin.replace(/^https?:\/\//, '')
   const agentCommand = `curl -fsSL ${agentOrigin}/dashboard/agent/install-agent.sh | sh -s -- ${agentHostPort}`
 
@@ -616,7 +612,7 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
                       <Cpu className="h-3.5 w-3.5 text-sky-500" /> CPU &amp; Load
                     </span>
                     <span className="font-mono-tabular font-semibold">
-                      {selectedServer.cpuPercent}% · load {selectedServer.load1m.toFixed(2)}
+                      {selectedServer.cpuPercent}% · load {Number(selectedServer.load1m || 0).toFixed(2)}
                     </span>
                   </div>
                   <div className="h-2 overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10">
@@ -742,7 +738,7 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
-                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-900/5"
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-900/5 dark:hover:bg-white/10 dark:hover:text-slate-200"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -895,7 +891,7 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
-                className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-900/5"
+                className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-900/5 dark:text-slate-300 dark:hover:bg-white/10"
               >
                 Cancel
               </button>
@@ -925,7 +921,7 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
               <button
                 type="button"
                 onClick={() => setAgentModalOpen(false)}
-                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-900/5"
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-900/5 dark:hover:bg-white/10 dark:hover:text-slate-200"
               >
                 <X className="h-4 w-4" />
               </button>
