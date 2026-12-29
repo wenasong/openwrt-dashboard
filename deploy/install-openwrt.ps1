@@ -69,6 +69,22 @@ mkdir -p /www/dashboard/agent /www/cgi-bin /etc/dashboard /usr/sbin /usr/share/l
         & scp @ScpOpts "openwrt\etc\dashboard\servers.json" "${Target}:/etc/dashboard/servers.json"
     }
 
+    $TargetArch = (& ssh @SshOpts $Target "uname -m" | Select-Object -First 1).Trim()
+    if ($TargetArch -eq "x86_64") {
+        if (Test-Path "openwrt\native\bin\dashboard-telemetry") {
+            Write-Host "    Uploading optional FTLC x86_64 native accelerator: dashboard-telemetry..." -ForegroundColor Gray
+            & scp @ScpOpts "openwrt\native\bin\dashboard-telemetry" "${Target}:/usr/sbin/dashboard-telemetry"
+        }
+        if (Test-Path "openwrt\native\bin\dashboard-probe") {
+            Write-Host "    Uploading optional FTLC x86_64 native accelerator: dashboard-probe..." -ForegroundColor Gray
+            & scp @ScpOpts "openwrt\native\bin\dashboard-probe" "${Target}:/usr/sbin/dashboard-probe"
+        }
+    }
+    if (Test-Path "openwrt\native\bin\node-agent") {
+        Write-Host "    Uploading optional FTLC x86_64 mini-server agent: node-agent-x86_64..." -ForegroundColor Gray
+        & scp @ScpOpts "openwrt\native\bin\node-agent" "${Target}:/www/dashboard/agent/node-agent-x86_64"
+    }
+
     Write-Host "4/4 Setting permissions, persisting sysupgrade list & reloading uhttpd/rpcd..." -ForegroundColor Cyan
     $remoteCmd = @'
 chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
@@ -80,6 +96,17 @@ done
 for p in /www/dashboard /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js; do
   grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
 done
+for b in /usr/sbin/dashboard-telemetry /usr/sbin/dashboard-probe; do
+  if [ -f "$b" ]; then
+    chmod +x "$b"
+    chown root:root "$b"
+    grep -qxF "$b" /etc/sysupgrade.conf 2>/dev/null || echo "$b" >> /etc/sysupgrade.conf
+  fi
+done
+if [ -f /www/dashboard/agent/node-agent-x86_64 ]; then
+  chmod +x /www/dashboard/agent/node-agent-x86_64
+  chown root:root /www/dashboard/agent/node-agent-x86_64
+fi
 chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/
 /etc/init.d/rpcd restart

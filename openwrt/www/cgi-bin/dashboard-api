@@ -49,6 +49,8 @@ local CFG = {
 	UPDATER_BIN = "/usr/sbin/dashboard-updater",
 	UPDATE_STATE_FILE = "/tmp/dashboard-update-state.json",
 	UPDATE_LOCK_FILE = "/tmp/dashboard-update.lock",
+	TELEMETRY_BIN = "/usr/sbin/dashboard-telemetry",
+	PROBE_BIN = "/usr/sbin/dashboard-probe",
 }
 
 local function init_rng()
@@ -852,9 +854,20 @@ local function read_isp(force)
 		end
 	end
 
-	local ping_out = run_cmd("ping -c 1 -W 1 1.1.1.1 2>/dev/null")
-	local ms = ping_out:match("time=([0-9%.]+)")
-	info.latencyMs = ms and round_int(tonumber(ms)) or 0
+	local lat_ms = nil
+	if file_exists(CFG.PROBE_BIN) then
+		local p_raw = run_cmd(CFG.PROBE_BIN .. " ping 1.1.1.1 1000 2>/dev/null")
+		local ok_p, p_obj = pcall(cjson.decode, p_raw)
+		if ok_p and type(p_obj) == "table" and p_obj.reachable == true and tonumber(p_obj.latencyMs) then
+			lat_ms = round_int(tonumber(p_obj.latencyMs))
+		end
+	end
+	if lat_ms == nil then
+		local ping_out = run_cmd("ping -c 1 -W 1 1.1.1.1 2>/dev/null")
+		local ms = ping_out:match("time=([0-9%.]+)")
+		lat_ms = ms and round_int(tonumber(ms)) or 0
+	end
+	info.latencyMs = lat_ms
 
 	write_file(ISP_CACHE_FILE, cjson.encode(info))
 	return info
@@ -919,7 +932,7 @@ local function update_wan_events(net_dump)
 	if type(events) ~= "table" then events = {} end
 
 	local changed = false
-	local now_str = run_cmd('date "+%Y-%m-%d %H:%M:%S"')
+	local now_str = os.date("%Y-%m-%d %H:%M:%S")
 	local label = string.upper(wan_name or "WAN")
 	if not prev then
 		write_file(WAN_STATE_FILE, cjson.encode({ up = wan_up, ip = wan_ip, iface = wan_name }))
@@ -980,62 +993,107 @@ local function probe_isp_health(net_dump, force)
 		targets[3] = { id = "quad9", label = "Quad9 DNS", host = "9.9.9.9" }
 	end
 
-	local tag = tostring(now) .. "_" .. PROC_PID .. "_" .. tostring(math.random(1000, 9999))
-	local prefix = "/tmp/dash_isp_" .. tag .. "_"
-	local cmds = {}
-	for i, t in ipairs(targets) do
-		cmds[#cmds + 1] = string.format("(ping -c 2 -W 1 %s > %s%d.out 2>/dev/null) &", t.host, prefix, i)
-	end
-	os.execute(table.concat(cmds, " ") .. " wait")
-
 	local results = {}
 	local sum_avg, sum_jitter, sum_loss, alive_count = 0, 0, 0, 0
+	local native_ok = false
 
-	for i, t in ipairs(targets) do
-		local raw = read_file(prefix .. i .. ".out") or ""
-		os.remove(prefix .. i .. ".out")
-		local loss = tonumber(raw:match("(%d+)%%%s+packet loss")) or 100
-		local min_s, avg_s, max_s = raw:match("min/avg/max[^=]*=%s*([0-9%.]+)/([0-9%.]+)/([0-9%.]+)")
-		local min_ms = tonumber(min_s) or 0
-		local avg_ms = tonumber(avg_s) or 0
-		local max_ms = tonumber(max_s) or 0
-		local jitter_ms = max_ms >= min_ms and (max_ms - min_ms) or 0
-
-		local status = "down"
-		if loss < 100 and avg_ms > 0 then
-			status = (loss == 0 and avg_ms < 85) and "healthy" or "degraded"
-			sum_avg = sum_avg + avg_ms
-			sum_jitter = sum_jitter + jitter_ms
-			alive_count = alive_count + 1
+	if file_exists(CFG.PROBE_BIN) then
+		local args = { shell_quote(CFG.PROBE_BIN), "isp" }
+		for _, t in ipairs(targets) do
+			args[#args + 1] = shell_quote(t.id)
+			args[#args + 1] = shell_quote(t.label)
+			args[#args + 1] = shell_quote(t.host)
 		end
-		sum_loss = sum_loss + loss
+		local raw_nat = run_cmd(table.concat(args, " ") .. " 2>/dev/null")
+		if raw_nat ~= "" then
+			local ok_n, parsed_n = pcall(cjson.decode, raw_nat)
+			if ok_n and type(parsed_n) == "table" and #parsed_n > 0 then
+				native_ok = true
+				for _, r in ipairs(parsed_n) do
+					local loss = tonumber(r.lossPercent) or 100
+					local avg_ms = tonumber(r.avgMs) or 0
+					local min_ms = tonumber(r.minMs) or 0
+					local max_ms = tonumber(r.maxMs) or 0
+					local jitter_ms = tonumber(r.jitterMs) or 0
+					local status = tostring(r.status or "down")
+					if loss < 100 and avg_ms > 0 then
+						sum_avg = sum_avg + avg_ms
+						sum_jitter = sum_jitter + jitter_ms
+						alive_count = alive_count + 1
+					end
+					sum_loss = sum_loss + loss
+					results[#results + 1] = {
+						id = tostring(r.id or ""),
+						label = tostring(r.label or ""),
+						host = tostring(r.host or ""),
+						avgMs = tonumber(string.format("%.1f", avg_ms)),
+						minMs = tonumber(string.format("%.1f", min_ms)),
+						maxMs = tonumber(string.format("%.1f", max_ms)),
+						jitterMs = tonumber(string.format("%.1f", jitter_ms)),
+						lossPercent = round_int(loss),
+						status = status,
+					}
+				end
+			end
+		end
+	end
 
-		results[#results + 1] = {
-			id = t.id,
-			label = t.label,
-			host = t.host,
-			avgMs = tonumber(string.format("%.1f", avg_ms)),
-			minMs = tonumber(string.format("%.1f", min_ms)),
-			maxMs = tonumber(string.format("%.1f", max_ms)),
-			jitterMs = tonumber(string.format("%.1f", jitter_ms)),
-			lossPercent = loss,
-			status = status,
-		}
+	if not native_ok then
+		local tag = tostring(now) .. "_" .. PROC_PID .. "_" .. tostring(math.random(1000, 9999))
+		local prefix = "/tmp/dash_isp_" .. tag .. "_"
+		local cmds = {}
+		for i, t in ipairs(targets) do
+			cmds[#cmds + 1] = string.format("(ping -c 2 -W 1 %s > %s%d.out 2>/dev/null) &", t.host, prefix, i)
+		end
+		os.execute(table.concat(cmds, " ") .. " wait")
+
+		for i, t in ipairs(targets) do
+			local raw = read_file(prefix .. i .. ".out") or ""
+			os.remove(prefix .. i .. ".out")
+			local loss = tonumber(raw:match("(%d+)%%%s+packet loss")) or 100
+			local min_s, avg_s, max_s = raw:match("min/avg/max[^=]*=%s*([0-9%.]+)/([0-9%.]+)/([0-9%.]+)")
+			local min_ms = tonumber(min_s) or 0
+			local avg_ms = tonumber(avg_s) or 0
+			local max_ms = tonumber(max_s) or 0
+			local jitter_ms = max_ms >= min_ms and (max_ms - min_ms) or 0
+
+			local status = "down"
+			if loss < 100 and avg_ms > 0 then
+				status = (loss == 0 and avg_ms < 85) and "healthy" or "degraded"
+				sum_avg = sum_avg + avg_ms
+				sum_jitter = sum_jitter + jitter_ms
+				alive_count = alive_count + 1
+			end
+			sum_loss = sum_loss + loss
+
+			results[#results + 1] = {
+				id = t.id,
+				label = t.label,
+				host = t.host,
+				avgMs = tonumber(string.format("%.1f", avg_ms)),
+				minMs = tonumber(string.format("%.1f", min_ms)),
+				maxMs = tonumber(string.format("%.1f", max_ms)),
+				jitterMs = tonumber(string.format("%.1f", jitter_ms)),
+				lossPercent = loss,
+				status = status,
+			}
+		end
 	end
 
 	local avg_lat = alive_count > 0 and tonumber(string.format("%.1f", sum_avg / alive_count)) or 0
 	local avg_jit = alive_count > 0 and tonumber(string.format("%.1f", sum_jitter / alive_count)) or 0
-	local avg_loss = round_int(sum_loss / #results)
+	local avg_loss = (#results > 0) and round_int(sum_loss / #results) or 100
 
 	local overall = "down"
 	if wan_up and alive_count > 0 then
 		overall = (avg_loss == 0 and avg_lat < 85) and "healthy" or "degraded"
 	end
 
+	local checked_hms = os.date("%H:%M:%S")
 	local history = read_json(ISP_HISTORY_FILE)
 	if type(history) ~= "table" then history = {} end
 	history[#history + 1] = {
-		time = run_cmd('date "+%H:%M:%S"'),
+		time = checked_hms,
 		avgMs = avg_lat,
 		lossPercent = avg_loss,
 	}
@@ -1047,7 +1105,7 @@ local function probe_isp_health(net_dump, force)
 		avgLatencyMs = avg_lat,
 		avgJitterMs = avg_jit,
 		packetLossPercent = avg_loss,
-		checkedAt = run_cmd('date "+%H:%M:%S"'),
+		checkedAt = checked_hms,
 		targets = results,
 		history = history,
 		wanEvents = wan_events,
@@ -2030,8 +2088,84 @@ local function shallow_copy(t)
 	return out
 end
 
+local function run_native_tcp_batch(lines)
+	if not file_exists(CFG.PROBE_BIN) or not lines or #lines == 0 then return nil end
+	local in_file = "/tmp/dash_pb_" .. PROC_PID .. "_" .. tostring(math.random(1000, 9999)) .. ".in"
+	if not write_file(in_file, table.concat(lines, "\n") .. "\n") then return nil end
+	local raw = run_cmd(shell_quote(CFG.PROBE_BIN) .. " tcp-batch < " .. shell_quote(in_file) .. " 2>/dev/null")
+	os.remove(in_file)
+	if raw == "" then return nil end
+	local ok, parsed = pcall(cjson.decode, raw)
+	if ok and type(parsed) == "table" then return parsed end
+	return nil
+end
+
 local function probe_servers_parallel(servers)
 	if not servers or #servers == 0 then return {} end
+
+	-- Native FTLC zero-fork batch probe fast-path (agent & ping modes; ssh stays on Lua fallback)
+	local all_supported = file_exists(CFG.PROBE_BIN)
+	local batch_lines = {}
+	if all_supported then
+		for i, srv in ipairs(servers) do
+			if srv.probeMode == "ssh" then
+				all_supported = false
+				break
+			end
+			local ip = srv.ip or ""
+			if ip:match("^[0-9%.]+$") then
+				if srv.probeMode == "agent" then
+					local port = tonumber(srv.agentPort) or 9109
+					batch_lines[#batch_lines + 1] = string.format("s%d %s %d /metrics", i, ip, port)
+				else
+					batch_lines[#batch_lines + 1] = string.format("s%d %s 0", i, ip)
+				end
+			end
+		end
+	end
+
+	if all_supported and #batch_lines > 0 then
+		local batch_res = run_native_tcp_batch(batch_lines)
+		if batch_res then
+			local now_iso = os.date("!%Y-%m-%dT%H:%M:%SZ")
+			local results = {}
+			for i, srv in ipairs(servers) do
+				local out = shallow_copy(srv)
+				local entry = batch_res["s" .. tostring(i)]
+				if type(entry) == "table" then
+					local m = (srv.probeMode == "agent" and type(entry.body) == "table") and entry.body or nil
+					if m then
+						out.status = (m.tempC ~= nil and m.tempC >= 70) and "degraded" or "online"
+						if m.hostname then out.hostname = m.hostname end
+						if m.os then out.os = m.os end
+						if m.kernel then out.kernel = m.kernel end
+						if m.cpuPercent ~= nil then out.cpuPercent = m.cpuPercent end
+						if m.cpuCores ~= nil then out.cpuCores = m.cpuCores end
+						if m.memUsedMb ~= nil then out.memUsedMb = m.memUsedMb end
+						if m.memTotalMb ~= nil then out.memTotalMb = m.memTotalMb end
+						if m.diskUsedGb ~= nil then out.diskUsedGb = m.diskUsedGb end
+						if m.diskTotalGb ~= nil then out.diskTotalGb = m.diskTotalGb end
+						if m.tempC ~= nil then out.tempC = m.tempC end
+						if m.load1m ~= nil then out.load1m = m.load1m end
+						if m.uptimeSeconds ~= nil then out.uptimeSeconds = m.uptimeSeconds end
+						if m.containersRunning ~= nil then out.containersRunning = m.containersRunning end
+						if m.containersTotal ~= nil then out.containersTotal = m.containersTotal end
+						out.latencyMs = (m.latencyMs ~= nil) and m.latencyMs or (tonumber(entry.latencyMs) or 1.2)
+						out.lastSeen = now_iso
+					elseif entry.reachable == true or entry.open == true then
+						out.status = "online"
+						out.latencyMs = tonumber(string.format("%.1f", tonumber(entry.latencyMs) or 0))
+						out.lastSeen = now_iso
+					else
+						out.status = "offline"
+						out.latencyMs = 0
+					end
+				end
+				results[#results + 1] = out
+			end
+			return results
+		end
+	end
 
 	local tag = tostring(os.time()) .. "_" .. PROC_PID .. "_" .. tostring(math.random(1000, 9999))
 	local prefix = "/tmp/dash_probe_" .. tag .. "_"
@@ -2146,6 +2280,43 @@ end
 
 local function probe_cameras_parallel(cameras)
 	if not cameras or #cameras == 0 then return {} end
+
+	-- Native FTLC zero-fork batch probe fast-path (concurrent ICMP + RTSP TCP connect)
+	if file_exists(CFG.PROBE_BIN) then
+		local batch_lines = {}
+		for i, cam in ipairs(cameras) do
+			local ip = cam.ip or ""
+			if ip:match("^[0-9%.]+$") then
+				local rtsp_port = tonumber(cam.rtspPort) or 554
+				batch_lines[#batch_lines + 1] = string.format("c%d %s %d", i, ip, rtsp_port)
+			end
+		end
+		if #batch_lines > 0 then
+			local batch_res = run_native_tcp_batch(batch_lines)
+			if batch_res then
+				local now_iso = os.date("!%Y-%m-%dT%H:%M:%SZ")
+				local results = {}
+				for i, cam in ipairs(cameras) do
+					local out = shallow_copy(cam)
+					local entry = batch_res["c" .. tostring(i)]
+					if type(entry) == "table" then
+						if entry.reachable == true or entry.open == true then
+							out.status = "online"
+							out.latencyMs = tonumber(string.format("%.1f", tonumber(entry.latencyMs) or 0))
+							out.rtspOpen = (entry.open == true)
+							out.lastSeen = now_iso
+						else
+							out.status = "offline"
+							out.latencyMs = 0
+							out.rtspOpen = false
+						end
+					end
+					results[#results + 1] = out
+				end
+				return results
+			end
+		end
+	end
 
 	local tag = tostring(os.time()) .. "_" .. PROC_PID .. "_" .. tostring(math.random(1000, 9999))
 	local prefix = "/tmp/dash_cam_" .. tag .. "_"
@@ -3178,8 +3349,21 @@ end
 
 local function read_bridge_members(dev)
 	if type(dev) ~= "string" or not dev:match("^[%w%._%-]+$") then return {} end
-	local out = run_cmd("ls -1 /sys/class/net/" .. shell_quote(dev) .. "/brif 2>/dev/null")
+	local brif_path = "/sys/class/net/" .. dev .. "/brif"
 	local members = {}
+	if ok_nixio and nixio_fs and nixio_fs.dir then
+		local iter = nixio_fs.dir(brif_path)
+		if iter then
+			for m in iter do
+				if m and m ~= "" and m ~= "." and m ~= ".." then
+					members[#members + 1] = m
+				end
+			end
+			table.sort(members)
+		end
+		return members
+	end
+	local out = run_cmd("ls -1 " .. shell_quote(brif_path) .. " 2>/dev/null")
 	for line in out:gmatch("[^\r\n]+") do
 		local m = trim(line)
 		if m ~= "" then members[#members + 1] = m end
@@ -3188,13 +3372,29 @@ local function read_bridge_members(dev)
 	return members
 end
 
+local function read_native_telemetry()
+	if not file_exists(CFG.TELEMETRY_BIN) then return nil end
+	local raw = run_cmd(shell_quote(CFG.TELEMETRY_BIN) .. " 2>/dev/null")
+	if raw == "" then return nil end
+	local ok, parsed = pcall(cjson.decode, raw)
+	if ok and type(parsed) == "table" and type(parsed.cpu) == "table" and type(parsed.memory) == "table" then
+		return parsed
+	end
+	return nil
+end
+
 -- Overview payload builder (separate function to stay well under Lua 5.1's 60-upvalue limit)
 local function handle_overview(q)
+	local native = read_native_telemetry()
+	local used_ftlc = (native ~= nil)
+
 	local sys_info, sys_board, net_dump, mwan3_status = {}, {}, {}, nil
 	if ok_ubus and ubus then
 		local conn = ubus.connect()
 		if conn then
-			sys_info = conn:call("system", "info", {}) or {}
+			if not used_ftlc then
+				sys_info = conn:call("system", "info", {}) or {}
+			end
 			sys_board = conn:call("system", "board", {}) or {}
 			net_dump = conn:call("network.interface", "dump", {}) or {}
 			local ok_mw, mw = pcall(function() return conn:call("mwan3", "status", {}) end)
@@ -3203,14 +3403,19 @@ local function handle_overview(q)
 		end
 	end
 
-	local loads = sys_info.load or { 0, 0, 0 }
-	local load_avg = {
-		tonumber(string.format("%.2f", (loads[1] or 0) / 65536.0)),
-		tonumber(string.format("%.2f", (loads[2] or 0) / 65536.0)),
-		tonumber(string.format("%.2f", (loads[3] or 0) / 65536.0)),
-	}
+	local load_avg
+	if used_ftlc and type(native.cpu.loadAverage) == "table" and #native.cpu.loadAverage >= 3 then
+		load_avg = native.cpu.loadAverage
+	else
+		local loads = sys_info.load or { 0, 0, 0 }
+		load_avg = {
+			tonumber(string.format("%.2f", (loads[1] or 0) / 65536.0)),
+			tonumber(string.format("%.2f", (loads[2] or 0) / 65536.0)),
+			tonumber(string.format("%.2f", (loads[3] or 0) / 65536.0)),
+		}
+	end
 
-	local rates = read_net_rates()
+	local rates = (used_ftlc and type(native.netRates) == "table") and native.netRates or read_net_rates()
 	local ifaces = {}
 	local router_ip = "192.168.1.1"
 
@@ -3252,8 +3457,15 @@ local function handle_overview(q)
 		end
 	end
 
-	local ct_active = tonumber(trim(read_file("/proc/sys/net/netfilter/nf_conntrack_count") or "0")) or 0
-	local ct_max = tonumber(trim(read_file("/proc/sys/net/netfilter/nf_conntrack_max") or "16384")) or 16384
+	local ct_active, ct_max
+	if used_ftlc and type(native.conntrack) == "table" then
+		ct_active = tonumber(native.conntrack.active) or 0
+		ct_max = tonumber(native.conntrack.max) or 16384
+	else
+		ct_active = tonumber(trim(read_file("/proc/sys/net/netfilter/nf_conntrack_count") or "0")) or 0
+		ct_max = tonumber(trim(read_file("/proc/sys/net/netfilter/nf_conntrack_max") or "16384")) or 16384
+	end
+
 	local saved_servers = read_json(SERVERS_FILE) or {}
 	local saved_cameras = read_json(CAMERAS_FILE) or {}
 	local force_probe = (q.force == "1")
@@ -3275,8 +3487,55 @@ local function handle_overview(q)
 		})))
 	end
 
-	local cpu = read_cpu_details()
-	local primary_temp_c, thermal_zones = read_thermals()
+	local cpu_model, cpu_arch, cpu_phys, cpu_threads, cpu_freq, cpu_features, cpu_pct, uptime_sec
+	local primary_temp_c, thermal_zones
+	local local_time, tz_str
+	local mem_obj, storage_obj, ports_obj, procs_obj
+
+	if used_ftlc then
+		local nc = native.cpu
+		cpu_model = tostring(nc.cpuModel or "")
+		cpu_arch = tostring(nc.cpuArch or "")
+		cpu_phys = tonumber(nc.cpuPhysicalCores) or 2
+		cpu_threads = tonumber(nc.cpuThreads) or tonumber(nc.cpuCores) or 2
+		cpu_freq = tonumber(nc.cpuFreqMhz) or 0
+		cpu_features = type(nc.cpuFeatures) == "table" and nc.cpuFeatures or {}
+		cpu_pct = tonumber(nc.cpuUsagePercent) or 0
+		uptime_sec = tonumber(nc.uptimeSeconds) or 0
+
+		local nt = type(native.time) == "table" and native.time or {}
+		local_time = tostring(nt.localTime or os.date("%Y-%m-%d %H:%M:%S"))
+		tz_str = tostring(nt.timezone or "UTC")
+
+		local nth = type(native.thermals) == "table" and native.thermals or {}
+		primary_temp_c = tonumber(nth.temperatureC) or 0
+		thermal_zones = type(nth.thermalZones) == "table" and nth.thermalZones or {}
+
+		mem_obj = native.memory
+		storage_obj = type(native.storage) == "table" and native.storage or read_storage()
+		ports_obj = (type(native.switchPorts) == "table" and #native.switchPorts > 0) and native.switchPorts or read_switch_ports()
+		procs_obj = type(native.processes) == "table" and native.processes or read_processes(cpu_threads)
+	else
+		local cpu = read_cpu_details()
+		cpu_model = cpu.model
+		cpu_arch = run_cmd("uname -m")
+		cpu_phys = cpu.physicalCores
+		cpu_threads = cpu.threads
+		cpu_freq = cpu.freqMhz
+		cpu_features = cpu.features
+		cpu_pct = read_cpu_percent()
+		uptime_sec = sys_info.uptime or 0
+
+		local_time = run_cmd('date "+%Y-%m-%d %H:%M:%S"')
+		tz_str = run_cmd('date "+%Z (UTC%z)"'):gsub("(%d%d)(%d%d)%)$", "%1:%2)")
+
+		primary_temp_c, thermal_zones = read_thermals()
+		mem_obj = read_memory(sys_info)
+		storage_obj = read_storage()
+		ports_obj = read_switch_ports()
+		procs_obj = read_processes(cpu_threads)
+	end
+
 	local model_name = sys_board.model or "OpenWrt Router"
 	local release = sys_board.release or {}
 
@@ -3302,31 +3561,32 @@ local function handle_overview(q)
 			targetPlatform = release.target or "x86/64",
 			firmwareVersion = release.description or "OpenWrt",
 			kernelVersion = sys_board.kernel or run_cmd("uname -r"),
-			cpuArch = run_cmd("uname -m"),
-			cpuModel = cpu.model,
-			cpuPhysicalCores = cpu.physicalCores,
-			cpuThreads = cpu.threads,
-			cpuFreqMhz = cpu.freqMhz,
-			cpuFeatures = cpu.features,
-			timezone = run_cmd('date "+%Z (UTC%z)"'):gsub("(%d%d)(%d%d)%)$", "%1:%2)"),
-			localTime = run_cmd('date "+%Y-%m-%d %H:%M:%S"'),
-			uptimeSeconds = sys_info.uptime or 0,
+			cpuArch = cpu_arch,
+			cpuModel = cpu_model,
+			cpuPhysicalCores = cpu_phys,
+			cpuThreads = cpu_threads,
+			cpuFreqMhz = cpu_freq,
+			cpuFeatures = cpu_features,
+			telemetryEngine = used_ftlc and "ftlc-c23" or "lua",
+			timezone = tz_str,
+			localTime = local_time,
+			uptimeSeconds = uptime_sec,
 			temperatureC = primary_temp_c,
 			thermalZones = thermal_zones,
-			cpuUsagePercent = read_cpu_percent(),
-			cpuCores = cpu.threads,
+			cpuUsagePercent = cpu_pct,
+			cpuCores = cpu_threads,
 			loadAverage = load_avg,
 			routerIp = router_ip,
 		},
-		memory = read_memory(sys_info),
-		storage = read_storage(),
+		memory = mem_obj,
+		storage = storage_obj,
 		interfaces = ifaces,
-		switchPorts = read_switch_ports(),
+		switchPorts = ports_obj,
 		clients = overview_clients,
 		staticLeases = static_leases,
 		dhcpAccessControl = dhcp_acl,
 		clientControlStatus = read_json(CFG.CLIENT_CONTROL_STATUS_FILE),
-		processes = read_processes(cpu.threads),
+		processes = procs_obj,
 		logs = read_logs(),
 		conntrack = {
 			active = ct_active,
@@ -4454,6 +4714,17 @@ if action == "ping_server" then
 	if not ip:match("^[0-9%.]+$") then
 		send_json({ reachable = false, latencyMs = 0 }, "400 Bad Request")
 		os.exit(0)
+	end
+	if file_exists(CFG.PROBE_BIN) then
+		local raw_p = run_cmd(shell_quote(CFG.PROBE_BIN) .. " ping " .. shell_quote(ip) .. " 2000 2>/dev/null")
+		local ok_p, parsed_p = pcall(cjson.decode, raw_p)
+		if ok_p and type(parsed_p) == "table" and parsed_p.reachable ~= nil then
+			send_json({
+				reachable = (parsed_p.reachable == true),
+				latencyMs = tonumber(parsed_p.latencyMs) or 0,
+			})
+			os.exit(0)
+		end
 	end
 	local out = run_cmd("ping -c 1 -W 2 " .. ip .. " 2>/dev/null")
 	local ms = out:match("time=([0-9%.]+)")

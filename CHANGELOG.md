@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.1.0] - 2026-12-29
 
 ### Added
+- Optional **FTLC (`0.5.4`) C23 native acceleration (`x86_64`)** under `openwrt/native/` (`dashboard-telemetry.c`, `dashboard-probe.c`, `node-agent.c`, `build-ftlc.sh`) with automatic pure-Lua fallback on ARM64/ARM/MIPS/RISC-V routers:
+  - `dashboard-telemetry` (`133 KB` static ELF, `0` AVX/FMA/BMI2 opcodes): single zero-fork collector (`10.75 ms` avg on Atom C2358) wired into `dashboard-api` (`system.telemetryEngine: "ftlc-c23"`).
+  - `dashboard-probe` (`74 KB` static ELF): non-blocking `poll()` parallel ICMP/TCP/HTTP probe (`45.92 ms` for 3-target ISP probe, `7.96 ms` single ping), cutting `action=overview&force=1` avg latency by **2.07×** (`1667.93 ms` -> `805.68 ms`, min `560.08 ms`) and warm cached median from `364.67 ms` to `342.61 ms`.
+  - `node-agent` (`104 KB` static ELF, `160 kB` VmRSS): zero-dependency Linux mini-server telemetry daemon auto-installed on `x86_64` hosts by `install-agent.sh` (with Python/`ucode` fallback).
+  - Upgraded FTLC toolchain `0.4.26` -> `0.5.4` (**2.0× faster** C23 compile time: `1175.8 ms` -> `582.6 ms` avg) and updated `deploy/install-openwrt.{ps1,sh}` to deploy optional `x86_64` binaries & persist them in `/etc/sysupgrade.conf`.
 - Real CPU model, `xC/xT` physical-core/thread topology (`cpuPhysicalCores`, `cpuThreads`), live clock (`cpuFreqMhz`), and curated hardware instruction-set badges (`cpuFeatures`, e.g., `x86-64`, `AES-NI`, `SSE4.2`, `PCLMUL`, `POPCNT`, `RDRAND`, `VT-x`) in `dashboard-api` (`read_cpu_details`) and `OverviewView.tsx`.
 - Selectively merged upstream `v0.2.0` features adapted for OpenWrt `24.10`/SNAPSHOT (`x86/64`, `nftables`, Multi-WAN):
   - **Static DHCP Leases, MAC ACL & Device Aliases**: bind/unbind static leases, DHCP whitelist/blacklist modes, and custom device aliases/icons/notes in `NetworkView` & `dashboard-api`.

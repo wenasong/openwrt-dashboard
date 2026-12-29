@@ -158,6 +158,34 @@ flowchart LR
 
 ---
 
+## ⚡ Optional FTLC Native Acceleration (`x86_64`)
+
+The dashboard runs 100% out-of-the-box in pure Lua on **every** OpenWrt architecture (`x86_64`, `ARM64`, `ARM`, `MIPS`, `RISC-V`). On `x86_64` routers, you can optionally compile three zero-dependency C23 accelerators under [`openwrt/native/`](openwrt/native/) with **[FTLC](https://rysana.com/ftlc)** (`-O3 -march=x86-64 -mno-fma -mno-avx`, strictly verified for **0** AVX/AVX2/FMA/BMI2 opcodes so even Atom/Silvermont CPUs run cleanly):
+
+- **`dashboard-telemetry`** — Single zero-fork syscall collector replacing shell forks for CPU/ISA, thermals, memory, storage (`statvfs`), net rates, switch ports, conntrack, and top processes (`system.telemetryEngine = "ftlc-c23"`).
+- **`dashboard-probe`** — Non-blocking `poll()` parallel ICMP/TCP/HTTP prober replacing subshell `ping`/`nc`/`curl` loops for ISP health, mini servers, and RTSP cameras.
+- **`node-agent`** — Standalone `160 kB` RSS telemetry daemon for `x86_64` Linux mini servers (auto-selected by `install-agent.sh` with automatic Python/`ucode` fallback on ARM64/ARM).
+
+Build & ISA-audit all three binaries before running `deploy/install-openwrt.{ps1,sh}` (deploy scripts automatically upload them only when present and the router is `x86_64`, preserving automatic pure-Lua fallback everywhere else):
+```bash
+./openwrt/native/build-ftlc.sh
+```
+
+### Live 3-Way Benchmark (Intel Atom C2358 @ 1.74 GHz, OpenWrt SNAPSHOT `6.18.68`)
+
+| Benchmark Metric | Pure Lua Baseline | Old FTLC `0.4.26` | Updated FTLC `0.5.4` | Gain vs. Baseline / Old |
+| :--- | :---: | :---: | :---: | :---: |
+| **`overview&force=1`** (3× full refresh, avg / min) | `1,667.9 ms` / `1,560.7 ms` | — | **`805.7 ms` / `560.1 ms`** | **2.07× faster** (`2.79×` min) |
+| **`overview`** (10× warm cached, median / min) | `364.7 ms` / `359.5 ms` | — | **`342.6 ms` / `340.2 ms`** | `-6.0%` median (`10.8 ms` native collector) |
+| **3-binary C23 compile** (`ftlc -O3`, avg / min) | N/A | `1,175.8 ms` / `938.9 ms` | **`582.6 ms` / `523.9 ms`** | **2.02× faster** compile |
+| **`dashboard-telemetry`** standalone (10× avg / min) | N/A | `10.82 ms` / `10.73 ms` | **`10.75 ms` / `9.34 ms`** | `-13%` min (`133 KB` ELF) |
+| **`dashboard-probe isp`** (3 targets × 2 ICMP, avg) | ~`1,100 ms` (3× `ping`) | `46.34 ms` | **`45.92 ms`** | **~24× faster** (`74 KB` ELF) |
+| **`dashboard-probe ping`** (`1.1.1.1`, 5× avg) | ~`40 ms` (fork `ping`) | `8.44 ms` | **`7.96 ms`** | **~5× faster** (`-5.7%` vs `0.4.26`) |
+| **`node-agent`** memory (`VmRSS`, live `/metrics`) | ~`14 MB` (`python3`) | `168 kB` | **`160 kB`** | **~85× less RAM** (`104 KB` ELF) |
+| **Atom C2358 ISA safety** (`PT_LOAD R E` audit) | N/A | `0` AVX/FMA/BMI2 | **`0` AVX/FMA/BMI2** | `78,080` insns verified |
+
+---
+
 ## 🚀 Quick Install
 
 ### Prerequisites
