@@ -7,11 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.1.0] - 2026-12-29
 
 ### Added
-- Optional **FTLC (`0.5.4`) C23 native acceleration (`x86_64`)** under `openwrt/native/` (`dashboard-telemetry.c`, `dashboard-probe.c`, `node-agent.c`, `build-ftlc.sh`) with automatic pure-Lua fallback on ARM64/ARM/MIPS/RISC-V routers:
-  - `dashboard-telemetry` (`133 KB` static ELF, `0` AVX/FMA/BMI2 opcodes): single zero-fork collector (`10.75 ms` avg on Atom C2358) wired into `dashboard-api` (`system.telemetryEngine: "ftlc-c23"`).
-  - `dashboard-probe` (`74 KB` static ELF): non-blocking `poll()` parallel ICMP/TCP/HTTP probe (`45.92 ms` for 3-target ISP probe, `7.96 ms` single ping), cutting `action=overview&force=1` avg latency by **2.07×** (`1667.93 ms` -> `805.68 ms`, min `560.08 ms`) and warm cached median from `364.67 ms` to `342.61 ms`.
-  - `node-agent` (`104 KB` static ELF, `160 kB` VmRSS): zero-dependency Linux mini-server telemetry daemon auto-installed on `x86_64` hosts by `install-agent.sh` (with Python/`ucode` fallback).
-  - Upgraded FTLC toolchain `0.4.26` -> `0.5.4` (**2.0× faster** C23 compile time: `1175.8 ms` -> `582.6 ms` avg) and updated `deploy/install-openwrt.{ps1,sh}` to deploy optional `x86_64` binaries & persist them in `/etc/sysupgrade.conf`.
+- **FTLC (`0.5.4`) C23 native acceleration as the default `x86_64` engine** (`openwrt/native/`, documented in [ADR-004](docs/decisions/ADR-004-ftlc-native-c23-accelerators.md)) with automatic pure-Lua/Python fallback on ARM64/ARM/MIPS/RISC-V routers:
+  - **`dashboard-cgi`** (`64 KB` static ELF, `0` AVX/FMA/BMI2): installed at `/www/cgi-bin/dashboard-api` on `x86_64` (with Lua at `/usr/sbin/dashboard-api-lua`), serving warm cached `GET ?action=overview` directly in C (`system.telemetryEngine: "ftlc-c23-cgi"`) in **`21–22 ms` over LAN** (`11.1–13.1 ms` on-router — **~16.5× faster** than pure Lua's `364 ms`) and transparently handing off mutations/`force=1`/stale meta via `execv`.
+  - **Expanded `dashboard-telemetry`** (`146 KB` static ELF, `11.11 ms` avg): now also emits `arp`, `dhcpLeases`, `staticLeases`, `dhcpConfig`, and `luciPaths` in a single zero-fork syscall pass (eliminating `uci` and `ip -4 neigh` forks).
+  - **Expanded `dashboard-probe`** (`74 KB` static ELF, `45.92 ms` 3-target ISP probe — **~24× faster**): now default across `dashboard-api`, `dashboard-alert-monitor`, and `dashboard-speedtest` (Phase 1 latency/jitter), cutting `action=overview&force=1` avg latency by **2.41×** (`1,667.9 ms` -> `693.3 ms`, min `438.2 ms`).
+  - **Realtime GNSS Location & Stratum 1 NTP Server (`dashboard-gpsd` + `chrony` + `GpsNtpCard.tsx`)**: `104 KB` static ELF (`168 kB` VmRSS) NMEA-0183 GNSS daemon (`openwrt/native/dashboard-gpsd.c` + `openwrt/etc/init.d/dashboard-gpsd` + `openwrt/etc/chrony/chrony.conf`) feeding `chrony` SysV SHM unit 0 (`0x4e545030`) for Stratum 1 promotion and rendered on Overview & Network via `GpsNtpCard.tsx` (with default-masked coordinates, satellite constellations, and live `chrony` sources table).
+  - **`node-agent`** (`104 KB` static ELF, `160 kB` VmRSS — **~85× less RAM** than Python 3): auto-installed on `x86_64` Linux mini servers by `install-agent.sh` with automatic Python/`ucode` fallback.
+  - **Default auto-FTLC deploy & `build:ftlc` script**: `deploy/install-openwrt.ps1` (`-SkipFtlc` opt-out), `deploy/install-openwrt.sh` (`SKIP_FTLC=1` opt-out), and `package.json` (`npm run build:ftlc`) automatically compile and ISA-audit all 5 C23 binaries (`0` AVX/FMA/BMI2 opcodes) on FTLC `0.5.4` (**2.02× faster** compile than `0.4.26`).
+- Architecture Decision Record [ADR-004](docs/decisions/ADR-004-ftlc-native-c23-accelerators.md) documenting the FTLC C23 native acceleration architecture, Atom C2358 ISA guardrails, and verified benchmarks.
 - Real CPU model, `xC/xT` physical-core/thread topology (`cpuPhysicalCores`, `cpuThreads`), live clock (`cpuFreqMhz`), and curated hardware instruction-set badges (`cpuFeatures`, e.g., `x86-64`, `AES-NI`, `SSE4.2`, `PCLMUL`, `POPCNT`, `RDRAND`, `VT-x`) in `dashboard-api` (`read_cpu_details`) and `OverviewView.tsx`.
 - Selectively merged upstream `v0.2.0` features adapted for OpenWrt `24.10`/SNAPSHOT (`x86/64`, `nftables`, Multi-WAN):
   - **Static DHCP Leases, MAC ACL & Device Aliases**: bind/unbind static leases, DHCP whitelist/blacklist modes, and custom device aliases/icons/notes in `NetworkView` & `dashboard-api`.
@@ -30,9 +33,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Standard OpenWrt client enrichment via `iw dev <ap> station dump` (Wi-Fi SSID, band, RSSI, link rate, connected uptime) and `ip -4 neigh show dev br-lan`.
 - Modern JS LuCI integration (`/usr/share/luci/menu.d/luci-app-dashboard.json` and `/www/luci-static/resources/view/status/dashboard.js`).
 - Deployment scripts `deploy/install-openwrt.ps1` and `deploy/install-openwrt.sh` with automatic `apk`/`opkg` Lua dependency installation and `/etc/sysupgrade.conf` persistence.
-- Architecture Decision Records in `docs/decisions/` (`ADR-001` through `ADR-003`).
+- Architecture Decision Records in `docs/decisions/` (`ADR-001` through `ADR-004`).
 
 ### Changed
+- Updated `Mwan3Card.tsx` so all `online` uplinks (both `Active` and standby `Online`, such as `WAN3`) render with clear emerald green styling instead of muted blue/grey on standby online links.
+- Replaced slow `iw dev` (~160 ms) warm-poll shell fork in `dashboard-api` with native `ubus network.wireless status` (~0.6 ms) plus 5s TTL caches on Wi-Fi station metadata and `logread`, cutting direct Lua+FTLC warm refreshes from `364 ms` to `~130 ms`.
 - Polished dark-first glass design tokens (`src/index.css`: top-edge specular sheen, `.glass-inset`/`.glass-dropdown` depth, global `:focus-visible` rings, `prefers-reduced-motion` guards, thin scrollbars) and elevated visual hierarchy, WCAG AA contrast, and alignment across `Sidebar`, `TopBar`, `LoginView`, `OverviewView`, `Mwan3Card`, `CellularCard`, `NetworkView`, `SystemView`, and `SettingsView`.
 - Defaulted theme to Dark Mode with a pre-paint inline `<script>` in `index.html` to eliminate white flash on first load (while keeping Light / Dark / Auto switching).
 - Multi-WAN active uplink resolution across `wan`, `wanb`, `wan2`, `wan3`, `wan4`, and `wwan` in `dashboard-api`, `dashboard-alert-monitor`, and `OverviewView.tsx`.

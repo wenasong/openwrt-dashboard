@@ -51,6 +51,13 @@ local CFG = {
 	UPDATE_LOCK_FILE = "/tmp/dashboard-update.lock",
 	TELEMETRY_BIN = "/usr/sbin/dashboard-telemetry",
 	PROBE_BIN = "/usr/sbin/dashboard-probe",
+	WIFI_CACHE_FILE = "/tmp/dashboard-wifi-clients.json",
+	WIFI_CACHE_TTL = 5,
+	LOGS_CACHE_FILE = "/tmp/dashboard-logs-cache.json",
+	LOGS_CACHE_TTL = 5,
+	OVERVIEW_META_FILE = "/tmp/dashboard-overview-meta.json",
+	GPS_STATE_FILE = "/tmp/dashboard-gps.json",
+	NTP_STATE_FILE = "/tmp/dashboard-ntp.json",
 }
 
 local function init_rng()
@@ -182,7 +189,7 @@ local function run_cmd(cmd)
 	return trim(out)
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "restored", "trackTargets", "policies", "members", "days", "bands", "cpuFeatures" }
+local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "restored", "trackTargets", "policies", "members", "days", "bands", "cpuFeatures", "sources" }
 
 local SCHED = {}
 
@@ -356,9 +363,12 @@ local function send_json(obj, status, extra_headers)
 	io.write("\r\n")
 	local ok, encoded = pcall(cjson.encode, obj)
 	if ok then
-		io.write(fix_empty_arrays(encoded))
+		local fixed = fix_empty_arrays(encoded)
+		io.write(fixed)
+		return fixed
 	else
 		io.write('{"error":"json_encode_failed"}')
+		return nil
 	end
 end
 
@@ -1411,11 +1421,18 @@ function DHCP.get_remote_ipv4()
 	return DHCP.ipv4_to_num(remote) and remote or nil
 end
 
-function DHCP.resolve_mac_for_ip(ip, clients, static_leases)
+function DHCP.resolve_mac_for_ip(ip, clients, static_leases, native_arp)
 	if not ip or ip == "" then return nil end
 	if type(clients) == "table" then
 		for _, c in ipairs(clients) do
 			if c.ip == ip and c.mac and c.mac ~= "" then return format_mac_colon(c.mac) end
+		end
+	end
+	if type(native_arp) == "table" then
+		for _, a in ipairs(native_arp) do
+			if type(a) == "table" and a.ip == ip and a.mac and DHCP.is_valid_mac(a.mac) then
+				return format_mac_colon(a.mac)
+			end
 		end
 	end
 	local leases_raw = read_file("/tmp/dhcp.leases") or ""
@@ -1438,10 +1455,12 @@ function DHCP.resolve_mac_for_ip(ip, clients, static_leases)
 			return format_mac_colon(amac)
 		end
 	end
-	local neigh_raw = run_cmd("ip -4 neigh show dev br-lan 2>/dev/null")
-	for line in neigh_raw:gmatch("[^\r\n]+") do
-		local nip, nmac = line:match("^([0-9%.]+)%s+lladdr%s+([0-9a-fA-F:]+)")
-		if nip == ip and nmac and DHCP.is_valid_mac(nmac) then return format_mac_colon(nmac) end
+	if type(native_arp) ~= "table" then
+		local neigh_raw = run_cmd("ip -4 neigh show dev br-lan 2>/dev/null")
+		for line in neigh_raw:gmatch("[^\r\n]+") do
+			local nip, nmac = line:match("^([0-9%.]+)%s+lladdr%s+([0-9a-fA-F:]+)")
+			if nip == ip and nmac and DHCP.is_valid_mac(nmac) then return format_mac_colon(nmac) end
+		end
 	end
 	if type(static_leases) == "table" then
 		for _, l in ipairs(static_leases) do
@@ -1506,15 +1525,21 @@ function DHCP.remove_from_blacklist_file(mac_key)
 	if removed then DHCP.save_acl_file(stored.mode or "blacklist", kept) end
 end
 
-function DHCP.read_access_control(clients, static_leases, ignored_hosts)
+function DHCP.read_access_control(clients, static_leases, ignored_hosts, native_dhcp_cfg, native_arp)
 	if not static_leases or not ignored_hosts then
 		local sl, _, ig = DHCP.read_hosts()
 		static_leases = static_leases or sl
 		ignored_hosts = ignored_hosts or ig
 	end
-	local lan_sec = DHCP.get_lan_section()
-	local dyn_val = trim(run_cmd("uci -q get " .. shell_quote("dhcp." .. lan_sec .. ".dynamicdhcp") .. " 2>/dev/null"))
-	local dynamic_disabled = (dyn_val == "0")
+	local lan_sec, dynamic_disabled
+	if type(native_dhcp_cfg) == "table" and type(native_dhcp_cfg.lanSection) == "string" and native_dhcp_cfg.lanSection ~= "" then
+		lan_sec = native_dhcp_cfg.lanSection
+		dynamic_disabled = (native_dhcp_cfg.dynamicDhcp == false)
+	else
+		lan_sec = DHCP.get_lan_section()
+		local dyn_val = trim(run_cmd("uci -q get " .. shell_quote("dhcp." .. lan_sec .. ".dynamicdhcp") .. " 2>/dev/null"))
+		dynamic_disabled = (dyn_val == "0")
+	end
 
 	local stored = DHCP.load_acl_file()
 	local merged, by_mac = {}, {}
@@ -1555,7 +1580,7 @@ function DHCP.read_access_control(clients, static_leases, ignored_hosts)
 	elseif #ignored_hosts > 0 or (stored and stored.mode == "blacklist") then mode = "blacklist" end
 
 	local admin_ip = DHCP.get_remote_ipv4()
-	local admin_mac = DHCP.resolve_mac_for_ip(admin_ip, clients, static_leases)
+	local admin_mac = DHCP.resolve_mac_for_ip(admin_ip, clients, static_leases, native_arp)
 	return {
 		mode = mode,
 		dynamicDhcp = not dynamic_disabled,
@@ -1698,41 +1723,154 @@ function DHCP.upsert_static_lease(mac_raw, ip_raw, name_raw, skip_reload)
 	return true, { sectionId = sec, mac = mac, ip = ip, name = name ~= "" and name or nil, updated = updated }, 200
 end
 
-local function read_clients(static_by_mac)
+local function read_wifi_station_meta(wifi_status, force)
+	local now = os.time()
+	local mtime = file_mtime(CFG.WIFI_CACHE_FILE)
+	if not force and mtime and (now - mtime) < CFG.WIFI_CACHE_TTL then
+		local cached = read_json(CFG.WIFI_CACHE_FILE)
+		if type(cached) == "table" then
+			return cached
+		end
+	end
+
+	local ap_list = {}
+	-- Prefer ubus network.wireless status (~0.6ms) over `iw dev` (~160ms on MT7925)
+	if type(wifi_status) == "table" then
+		for _, radio in pairs(wifi_status) do
+			if type(radio) == "table" and radio.up == true and type(radio.interfaces) == "table" then
+				local rband_raw = string.lower(tostring((type(radio.config) == "table" and radio.config.band) or ""))
+				local rband = (rband_raw == "6g" and "6G") or (rband_raw == "2g" and "2.4G") or "5G"
+				for _, iface in ipairs(radio.interfaces) do
+					if type(iface) == "table" and type(iface.ifname) == "string" and iface.ifname ~= "" then
+						local icfg = type(iface.config) == "table" and iface.config or {}
+						if icfg.mode == "ap" and icfg.disabled ~= true then
+							ap_list[#ap_list + 1] = {
+								ifname = iface.ifname,
+								ssid = type(icfg.ssid) == "string" and icfg.ssid or nil,
+								band = rband,
+							}
+						end
+					end
+				end
+			end
+		end
+	else
+		local iw_raw = run_cmd("iw dev 2>/dev/null")
+		local cur_if, cur_ssid, cur_type, cur_band = nil, nil, nil, nil
+		local function flush_iw()
+			if cur_if and cur_type == "AP" then
+				ap_list[#ap_list + 1] = { ifname = cur_if, ssid = cur_ssid, band = cur_band }
+			end
+		end
+		for line in iw_raw:gmatch("[^\n]+") do
+			local ifn = line:match("^%s*Interface%s+(%S+)")
+			if ifn then
+				flush_iw()
+				cur_if, cur_ssid, cur_type, cur_band = ifn, nil, nil, nil
+			else
+				local s = line:match("^%s*ssid%s+(.+)$")
+				if s then cur_ssid = trim(s) end
+				local t = line:match("^%s*type%s+(%S+)")
+				if t then cur_type = t end
+				local freq_s = line:match("channel%s+%d+%s+%((%d+)%s+MHz%)")
+				local freq = tonumber(freq_s)
+				if freq then
+					if freq >= 5900 then cur_band = "6G"
+					elseif freq >= 4900 then cur_band = "5G"
+					else cur_band = "2.4G" end
+				end
+			end
+		end
+		flush_iw()
+	end
+
+	local wifi_meta = {}
+	for _, ap in ipairs(ap_list) do
+		local dump = run_cmd("iw dev " .. shell_quote(ap.ifname) .. " station dump 2>/dev/null")
+		local st_mac = nil
+		for line in dump:gmatch("[^\n]+") do
+			local m = line:match("^Station%s+([0-9a-fA-F:]+)")
+			if m then
+				st_mac = normalize_mac_key(m)
+				wifi_meta[st_mac] = {
+					ssid = ap.ssid,
+					band = ap.band or "5G",
+				}
+			elseif st_mac and wifi_meta[st_mac] then
+				local sig = line:match("signal:%s*([%-0-9]+)")
+				if sig then wifi_meta[st_mac].rssi = tonumber(sig) end
+				local txr = line:match("tx bitrate:%s*([0-9%.]+)%s*MBit/s")
+				if txr then wifi_meta[st_mac].linkSpeedMbps = round_int(tonumber(txr)) end
+				local ctime = line:match("connected time:%s*(%d+)")
+				if ctime then wifi_meta[st_mac].uptimeSeconds = tonumber(ctime) end
+				local inact = line:match("inactive time:%s*(%d+)%s*ms")
+				if inact then wifi_meta[st_mac].inactiveSeconds = math.floor(tonumber(inact) / 1000) end
+			end
+		end
+	end
+
+	write_file(CFG.WIFI_CACHE_FILE, cjson.encode(wifi_meta))
+	return wifi_meta
+end
+
+local function read_clients(static_by_mac, native, wifi_status, force)
 	if not static_by_mac then
 		_, static_by_mac = DHCP.read_hosts()
 	end
-	local raw = read_file("/tmp/dhcp.leases") or ""
 	local by_mac = {}
 	local order = {}
 	local now = os.time()
 
-	for line in raw:gmatch("[^\n]+") do
-		local exp_s, mac, ip, host = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
-		if ip and mac then
-			local key = normalize_mac_key(mac)
-			local exp = tonumber(exp_s) or 0
-			local rem = exp > now and (exp - now) or 0
-			local lease_str = (exp == 0)
-				and "Static Lease"
-				or string.format("%dh %dm", math.floor(rem / 3600), math.floor((rem % 3600) / 60))
-			by_mac[key] = {
-				hostname = (host == "*" or not host) and ip or host,
-				ip = ip,
-				mac = format_mac_colon(mac),
-				interface = "br-lan",
-				leaseExpires = lease_str,
-				active = true,
-			}
-			order[#order + 1] = key
+	if type(native) == "table" and type(native.dhcpLeases) == "table" then
+		for _, lease in ipairs(native.dhcpLeases) do
+			if type(lease) == "table" and lease.ip and lease.mac then
+				local key = normalize_mac_key(lease.mac)
+				local exp = tonumber(lease.expires) or 0
+				local rem = exp > now and (exp - now) or 0
+				local lease_str = (exp == 0)
+					and "Static Lease"
+					or string.format("%dh %dm", math.floor(rem / 3600), math.floor((rem % 3600) / 60))
+				local host = tostring(lease.hostname or "")
+				by_mac[key] = {
+					hostname = (host == "*" or host == "") and tostring(lease.ip) or host,
+					ip = tostring(lease.ip),
+					mac = format_mac_colon(lease.mac),
+					interface = "br-lan",
+					leaseExpires = lease_str,
+					active = true,
+				}
+				order[#order + 1] = key
+			end
+		end
+	else
+		local raw = read_file("/tmp/dhcp.leases") or ""
+		for line in raw:gmatch("[^\n]+") do
+			local exp_s, mac, ip, host = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
+			if ip and mac then
+				local key = normalize_mac_key(mac)
+				local exp = tonumber(exp_s) or 0
+				local rem = exp > now and (exp - now) or 0
+				local lease_str = (exp == 0)
+					and "Static Lease"
+					or string.format("%dh %dm", math.floor(rem / 3600), math.floor((rem % 3600) / 60))
+				by_mac[key] = {
+					hostname = (host == "*" or not host) and ip or host,
+					ip = ip,
+					mac = format_mac_colon(mac),
+					interface = "br-lan",
+					leaseExpires = lease_str,
+					active = true,
+				}
+				order[#order + 1] = key
+			end
 		end
 	end
 
-	-- Enrich with Ruijie /etc/.laninfos.json (WiFi band, SSID, RSSI, LAN port, real active state, uptime)
-	local up_raw = read_file("/proc/uptime") or "0"
-	local router_up = tonumber(up_raw:match("^([0-9%.]+)")) or 0
+	-- Enrich with optional vendor /etc/.laninfos.json if present, else standard OpenWrt ubus/iw + ARP
 	local laninfos = read_json("/etc/.laninfos.json")
 	if type(laninfos) == "table" then
+		local up_raw = read_file("/proc/uptime") or "0"
+		local router_up = tonumber(up_raw:match("^([0-9%.]+)")) or 0
 		for _, item in ipairs(laninfos) do
 			if type(item) == "table" and item.mac and item.ip and item.ip ~= "" then
 				local key = normalize_mac_key(item.mac)
@@ -1792,79 +1930,46 @@ local function read_clients(static_by_mac)
 			end
 		end
 	else
-		-- Standard OpenWrt enrichment via iw station dump (Wi-Fi) + ip neigh (br-lan)
-		local wifi_meta = {}
-		local iw_raw = run_cmd("iw dev 2>/dev/null")
-		local cur_if, cur_ssid, cur_type, cur_band = nil, nil, nil, nil
-		local ap_list = {}
-		local function flush_iw()
-			if cur_if and cur_type == "AP" then
-				ap_list[#ap_list + 1] = { ifname = cur_if, ssid = cur_ssid, band = cur_band }
-			end
-		end
-		for line in iw_raw:gmatch("[^\n]+") do
-			local ifn = line:match("^%s*Interface%s+(%S+)")
-			if ifn then
-				flush_iw()
-				cur_if, cur_ssid, cur_type, cur_band = ifn, nil, nil, nil
-			else
-				local s = line:match("^%s*ssid%s+(.+)$")
-				if s then cur_ssid = trim(s) end
-				local t = line:match("^%s*type%s+(%S+)")
-				if t then cur_type = t end
-				local freq_s = line:match("channel%s+%d+%s+%((%d+)%s+MHz%)")
-				local freq = tonumber(freq_s)
-				if freq then
-					if freq >= 5900 then cur_band = "6G"
-					elseif freq >= 4900 then cur_band = "5G"
-					else cur_band = "2.4G" end
-				end
-			end
-		end
-		flush_iw()
-
-		for _, ap in ipairs(ap_list) do
-			local dump = run_cmd("iw dev " .. shell_quote(ap.ifname) .. " station dump 2>/dev/null")
-			local st_mac = nil
-			for line in dump:gmatch("[^\n]+") do
-				local m = line:match("^Station%s+([0-9a-fA-F:]+)")
-				if m then
-					st_mac = normalize_mac_key(m)
-					wifi_meta[st_mac] = {
-						ssid = ap.ssid,
-						band = ap.band or "5G",
-					}
-				elseif st_mac and wifi_meta[st_mac] then
-					local sig = line:match("signal:%s*([%-0-9]+)")
-					if sig then wifi_meta[st_mac].rssi = tonumber(sig) end
-					local txr = line:match("tx bitrate:%s*([0-9%.]+)%s*MBit/s")
-					if txr then wifi_meta[st_mac].linkSpeedMbps = round_int(tonumber(txr)) end
-					local ctime = line:match("connected time:%s*(%d+)")
-					if ctime then wifi_meta[st_mac].uptimeSeconds = tonumber(ctime) end
-					local inact = line:match("inactive time:%s*(%d+)%s*ms")
-					if inact then wifi_meta[st_mac].inactiveSeconds = math.floor(tonumber(inact) / 1000) end
-				end
-			end
-		end
+		local wifi_meta = read_wifi_station_meta(wifi_status, force)
 
 		local neigh_active = {}
-		local neigh_raw = run_cmd("ip -4 neigh show dev br-lan 2>/dev/null")
-		for line in neigh_raw:gmatch("[^\n]+") do
-			local nip, nmac, nstate = line:match("^([0-9%.]+)%s+lladdr%s+([0-9a-fA-F:]+)%s+(%S+)")
-			if nip and nmac then
-				local key = normalize_mac_key(nmac)
-				local is_up = (nstate == "REACHABLE" or nstate == "DELAY" or nstate == "PROBE" or nstate == "STALE")
-				neigh_active[key] = is_up
-				if not by_mac[key] and is_up then
-					by_mac[key] = {
-						hostname = nip,
-						ip = nip,
-						mac = format_mac_colon(nmac),
-						interface = "br-lan",
-						leaseExpires = "ARP",
-						active = true,
-					}
-					order[#order + 1] = key
+		if type(native) == "table" and type(native.arp) == "table" then
+			for _, a in ipairs(native.arp) do
+				if type(a) == "table" and a.device == "br-lan" and a.ip and a.mac then
+					local key = normalize_mac_key(a.mac)
+					neigh_active[key] = true
+					if not by_mac[key] then
+						by_mac[key] = {
+							hostname = tostring(a.ip),
+							ip = tostring(a.ip),
+							mac = format_mac_colon(a.mac),
+							interface = "br-lan",
+							leaseExpires = "ARP",
+							active = true,
+						}
+						order[#order + 1] = key
+					end
+				end
+			end
+		else
+			local neigh_raw = run_cmd("ip -4 neigh show dev br-lan 2>/dev/null")
+			for line in neigh_raw:gmatch("[^\n]+") do
+				local nip, nmac, nstate = line:match("^([0-9%.]+)%s+lladdr%s+([0-9a-fA-F:]+)%s+(%S+)")
+				if nip and nmac then
+					local key = normalize_mac_key(nmac)
+					local is_up = (nstate == "REACHABLE" or nstate == "DELAY" or nstate == "PROBE" or nstate == "STALE")
+					neigh_active[key] = is_up
+					if not by_mac[key] and is_up then
+						by_mac[key] = {
+							hostname = nip,
+							ip = nip,
+							mac = format_mac_colon(nmac),
+							interface = "br-lan",
+							leaseExpires = "ARP",
+							active = true,
+						}
+						order[#order + 1] = key
+					end
 				end
 			end
 		end
@@ -2037,7 +2142,16 @@ local function read_processes(cpu_cores)
 	return top
 end
 
-local function read_logs()
+local function read_logs(force)
+	local now = os.time()
+	local mtime = file_mtime(CFG.LOGS_CACHE_FILE)
+	if not force and mtime and (now - mtime) < CFG.LOGS_CACHE_TTL then
+		local cached = read_json(CFG.LOGS_CACHE_FILE)
+		if type(cached) == "table" then
+			return cached
+		end
+	end
+
 	local out = run_cmd("logread -l 18 2>/dev/null")
 	local lines = {}
 	for line in out:gmatch("[^\n]+") do
@@ -2077,6 +2191,7 @@ local function read_logs()
 			message = msg and trim(msg) or line,
 		}
 	end
+	write_file(CFG.LOGS_CACHE_FILE, fix_empty_arrays(cjson.encode(entries)))
 	return entries
 end
 
@@ -3388,7 +3503,7 @@ local function handle_overview(q)
 	local native = read_native_telemetry()
 	local used_ftlc = (native ~= nil)
 
-	local sys_info, sys_board, net_dump, mwan3_status = {}, {}, {}, nil
+	local sys_info, sys_board, net_dump, mwan3_status, wifi_status = {}, {}, {}, nil, nil
 	if ok_ubus and ubus then
 		local conn = ubus.connect()
 		if conn then
@@ -3399,6 +3514,8 @@ local function handle_overview(q)
 			net_dump = conn:call("network.interface", "dump", {}) or {}
 			local ok_mw, mw = pcall(function() return conn:call("mwan3", "status", {}) end)
 			if ok_mw and type(mw) == "table" then mwan3_status = mw end
+			local ok_wf, wf = pcall(function() return conn:call("network.wireless", "status", {}) end)
+			if ok_wf and type(wf) == "table" then wifi_status = wf end
 			conn:close()
 		end
 	end
@@ -3539,15 +3656,37 @@ local function handle_overview(q)
 	local model_name = sys_board.model or "OpenWrt Router"
 	local release = sys_board.release or {}
 
-	local static_leases, static_by_mac, ignored_hosts = DHCP.read_hosts()
-	local overview_clients = read_clients(static_by_mac)
-	local dhcp_acl, bl_by_mac = DHCP.read_access_control(overview_clients, static_leases, ignored_hosts)
+	local static_leases, static_by_mac, ignored_hosts, native_dhcp_cfg
+	if used_ftlc and type(native.staticLeases) == "table" and type(native.dhcpConfig) == "table" then
+		static_leases = native.staticLeases
+		static_by_mac = {}
+		for _, sl in ipairs(static_leases) do
+			if type(sl) == "table" and sl.mac then
+				static_by_mac[normalize_mac_key(sl.mac)] = sl
+			end
+		end
+		native_dhcp_cfg = native.dhcpConfig
+		ignored_hosts = type(native_dhcp_cfg.ignoredHosts) == "table" and native_dhcp_cfg.ignoredHosts or {}
+	else
+		static_leases, static_by_mac, ignored_hosts = DHCP.read_hosts()
+	end
+
+	local overview_clients = read_clients(static_by_mac, native, wifi_status, force_probe)
+	local dhcp_acl, bl_by_mac = DHCP.read_access_control(
+		overview_clients,
+		static_leases,
+		ignored_hosts,
+		native_dhcp_cfg,
+		used_ftlc and native.arp or nil
+	)
 	local admin_key = dhcp_acl.adminMac and normalize_mac_key(dhcp_acl.adminMac) or ""
 	for _, c in ipairs(overview_clients) do
 		local key = normalize_mac_key(c.mac)
 		c.dhcpBlacklisted = (bl_by_mac[key] ~= nil)
 		c.isCurrentAdmin = (admin_key ~= "" and key == admin_key) or (dhcp_acl.adminIp ~= nil and c.ip == dhcp_acl.adminIp)
 	end
+
+	local luci_paths_obj = (used_ftlc and type(native.luciPaths) == "table") and native.luciPaths or detect_luci_paths()
 
 	local payload = {
 		source = "live",
@@ -3587,17 +3726,22 @@ local function handle_overview(q)
 		dhcpAccessControl = dhcp_acl,
 		clientControlStatus = read_json(CFG.CLIENT_CONTROL_STATUS_FILE),
 		processes = procs_obj,
-		logs = read_logs(),
+		logs = read_logs(force_probe),
 		conntrack = {
 			active = ct_active,
 			max = ct_max,
 		},
-		luciPaths = detect_luci_paths(),
+		luciPaths = luci_paths_obj,
+		gps = read_json(CFG.GPS_STATE_FILE),
+		ntp = read_json(CFG.NTP_STATE_FILE),
 		servers = probed_servers,
 		cameras = probed_cameras,
 	}
 
-	send_json(payload)
+	local encoded = send_json(payload)
+	if encoded then
+		write_file(CFG.OVERVIEW_META_FILE, encoded)
+	end
 end
 
 -- Main CGI dispatcher wrapped in xpcall for clean JSON 500 reporting
@@ -3702,6 +3846,7 @@ if action == "reconnect_wan" then
 	end
 	os.remove(ISP_CACHE_FILE)
 	os.remove(ISP_HEALTH_CACHE)
+	os.remove(CFG.OVERVIEW_META_FILE)
 	os.execute("(ifup " .. shell_quote(target_iface) .. " >/dev/null 2>&1) &")
 	send_json({ ok = true, interface = target_iface, message = "WAN reconnect triggered (ifup " .. target_iface .. ")" })
 	os.exit(0)
@@ -3724,6 +3869,7 @@ if action == "reconnect_lte" then
 	local target_iface = (c_iface and c_iface.interface and tostring(c_iface.interface):match("^[a-zA-Z0-9_]+$"))
 		and tostring(c_iface.interface) or "wan4"
 	os.remove(CELLULAR_CACHE_FILE)
+	os.remove(CFG.OVERVIEW_META_FILE)
 	os.execute("(ifdown " .. shell_quote(target_iface) .. " >/dev/null 2>&1; sleep 1; ifup " .. shell_quote(target_iface) .. " >/dev/null 2>&1) &")
 	send_json({ ok = true, interface = target_iface, message = "LTE modem reconnect triggered (" .. target_iface .. ")" })
 	os.exit(0)
@@ -3881,6 +4027,7 @@ if action == "import_backup" then
 		os.execute("sync")
 	end
 	os.remove(PROBE_CACHE_FILE)
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, restored = restored })
 	os.exit(0)
 end
@@ -4000,6 +4147,7 @@ if action == "set_client_limit" then
 		}, "500 Internal Server Error")
 		os.exit(0)
 	end
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, mac = mac, policy = policies[mac], status = ok_st and ctrl_st or nil })
 	os.exit(0)
 end
@@ -4064,6 +4212,7 @@ if action == "set_client_block" then
 		send_json({ ok = false, error = "Block policy saved, but router enforcer failed to apply firewall rules." }, "500 Internal Server Error")
 		os.exit(0)
 	end
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, mac = mac, policy = policies[mac], status = ok_st and ctrl_st or nil })
 	os.exit(0)
 end
@@ -4081,6 +4230,7 @@ if action == "bind_static_lease" then
 		send_json({ ok = false, error = res_or_err }, status)
 		os.exit(0)
 	end
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, lease = res_or_err, updated = res_or_err.updated })
 	os.exit(0)
 end
@@ -4112,6 +4262,7 @@ if action == "unbind_static_lease" then
 	end
 	os.execute("uci delete " .. shell_quote("dhcp." .. target.sectionId) .. " >/dev/null 2>&1")
 	DHCP.commit_and_reload()
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, mac = target.mac, sectionId = target.sectionId })
 	os.exit(0)
 end
@@ -4169,6 +4320,7 @@ if action == "set_dhcp_acl_mode" then
 		send_json({ ok = false, error = s_err or "Failed to update DHCP access control" }, "500 Internal Server Error")
 		os.exit(0)
 	end
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, mode = mode, autoWhitelistedAdmin = auto_whitelisted })
 	os.exit(0)
 end
@@ -4215,6 +4367,7 @@ if action == "add_dhcp_blacklist" then
 		send_json({ ok = false, error = s_err or "Failed to update DHCP blacklist" }, "500 Internal Server Error")
 		os.exit(0)
 	end
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, mac = mac, mode = next_mode, replacedStaticLease = replaced_static })
 	os.exit(0)
 end
@@ -4246,6 +4399,7 @@ if action == "remove_dhcp_blacklist" then
 		send_json({ ok = false, error = s_err or "Failed to update DHCP blacklist" }, "500 Internal Server Error")
 		os.exit(0)
 	end
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, mac = mac, mode = acl.mode })
 	os.exit(0)
 end
@@ -4276,7 +4430,7 @@ if action == "whitelist_all_clients" then
 			end
 		end
 	end
-	if added > 0 then DHCP.commit_and_reload() end
+	if added > 0 then DHCP.commit_and_reload(); os.remove(CFG.OVERVIEW_META_FILE) end
 	send_json({ ok = true, added = added, skipped = skipped })
 	os.exit(0)
 end
@@ -4340,6 +4494,7 @@ if action == "set_switch_port_state" then
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(CFG.PORT_STATE_FILE, cjson.encode(state_map))
 	os.execute("sync")
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, portId = port_id, enabled = enabled, method = applied_method })
 	os.exit(0)
 end
@@ -4368,6 +4523,7 @@ if action == "set_interface_state" then
 	end
 	local cmd = enabled and "ifup" or "ifdown"
 	os.execute("(" .. cmd .. " " .. shell_quote(iface_id) .. " </dev/null >/dev/null 2>&1) &")
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, id = iface_id, enabled = enabled })
 	os.exit(0)
 end
@@ -4403,6 +4559,7 @@ if action == "save_device_meta" then
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(CFG.DEVICE_META_FILE, cjson.encode(device_meta))
 	os.execute("sync")
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, mac = mac, meta = device_meta[mac] })
 	os.exit(0)
 end
@@ -4425,6 +4582,7 @@ if action == "trust_device" then
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(KNOWN_DEVICES_FILE, cjson.encode(known))
 	os.execute("sync")
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, mac = mac })
 	os.exit(0)
 end
@@ -4442,6 +4600,7 @@ if action == "untrust_device" then
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(KNOWN_DEVICES_FILE, cjson.encode(known))
 	os.execute("sync")
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, mac = mac })
 	os.exit(0)
 end
@@ -4465,6 +4624,7 @@ if action == "trust_all_devices" then
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(KNOWN_DEVICES_FILE, cjson.encode(known))
 	os.execute("sync")
+	os.remove(CFG.OVERVIEW_META_FILE)
 	send_json({ ok = true, count = count })
 	os.exit(0)
 end
@@ -4749,6 +4909,7 @@ if action == "save_servers" then
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(SERVERS_FILE, fix_empty_arrays(cjson.encode(parsed)))
 	os.remove(PROBE_CACHE_FILE)
+	os.remove(CFG.OVERVIEW_META_FILE)
 	os.execute("sync")
 	send_json({ ok = true, count = #parsed })
 	os.exit(0)
@@ -4768,6 +4929,7 @@ if action == "save_cameras" then
 	os.execute("mkdir -p /etc/dashboard")
 	write_file(CAMERAS_FILE, fix_empty_arrays(cjson.encode(parsed)))
 	os.remove(PROBE_CACHE_FILE)
+	os.remove(CFG.OVERVIEW_META_FILE)
 	os.execute("sync")
 	send_json({ ok = true, count = #parsed })
 	os.exit(0)

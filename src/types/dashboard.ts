@@ -100,6 +100,7 @@ export interface RouterSystemInfo {
   cpuThreads?: number
   cpuFreqMhz?: number
   cpuFeatures?: string[]
+  telemetryEngine?: string
   timezone?: string
   localTime: string
   uptimeSeconds: number
@@ -454,6 +455,69 @@ export interface Mwan3Info {
   policies: Mwan3PolicyEntry[]
 }
 
+export interface GpsConstellations {
+  gps: number
+  glonass: number
+  beidou: number
+  galileo: number
+}
+
+export interface GpsInfo {
+  present: boolean
+  fix: boolean
+  fixMode: 'no-fix' | '2d' | '3d' | string
+  lat: number | null
+  lon: number | null
+  altitudeM: number | null
+  speedKmh: number | null
+  courseDeg: number | null
+  hdop: number | null
+  pdop: number | null
+  satellitesUsed: number
+  satellitesInView: number
+  constellations?: GpsConstellations
+  utcTime: string
+  nmeaActive: boolean
+  sentenceCount: number
+  shmActive?: boolean
+  shmUpdates?: number
+  device: string
+  source?: 'serial' | 'mmcli' | 'none' | string
+  statusNote: string
+  engine?: string
+  updatedAt: string
+}
+
+export interface NtpSourceEntry {
+  mode: string
+  state: string
+  name: string
+  stratum: number
+  poll: number
+  reach: number
+  lastRx: number | null
+  offsetMs: number
+}
+
+export interface NtpInfo {
+  present: boolean
+  serverActive: boolean
+  port: number
+  stratum: number
+  isStratum1: boolean
+  gpsLocked: boolean
+  refId: string
+  refSource: string
+  offsetMs: number
+  rootDelayMs: number
+  rootDispersionMs: number
+  lastOffsetMs: number
+  leapStatus: string
+  sources: NtpSourceEntry[]
+  engine?: string
+  updatedAt: string
+}
+
 export interface DashboardSnapshot {
   source: 'live' | 'fallback'
   fetchedAt: string
@@ -461,6 +525,8 @@ export interface DashboardSnapshot {
   ispHealth?: IspHealthInfo
   cellular?: CellularInfo
   mwan3?: Mwan3Info
+  gps?: GpsInfo
+  ntp?: NtpInfo
   system: RouterSystemInfo
   memory: MemoryInfo
   storage: StorageMount[]

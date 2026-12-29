@@ -1873,6 +1873,370 @@ static void emit_processes_json(Buf *b, int cpu_threads, uint64_t curr_total_jif
     free(curr_jiffs);
 }
 
+/* ---------------- 10. ARP, DHCP Leases, Static Leases & LuCI Paths ---------------- */
+
+static bool file_exists_path(const char *path) {
+    return access(path, F_OK) == 0;
+}
+
+static bool normalize_mac_colon(const char *raw, char out[18]) {
+    if (!raw) return false;
+    /* Find first xx:xx:xx:xx:xx:xx or xx-xx-xx-xx-xx-xx token */
+    for (const char *p = raw; *p; p++) {
+        if (!isxdigit((unsigned char)p[0])) continue;
+        if (strlen(p) < 17) break;
+        char sep = p[2];
+        if (sep != ':' && sep != '-') continue;
+        bool ok = true;
+        for (int g = 0; g < 6; g++) {
+            int off = g * 3;
+            if (!isxdigit((unsigned char)p[off]) || !isxdigit((unsigned char)p[off + 1])) {
+                ok = false; break;
+            }
+            if (g < 5 && p[off + 2] != sep) {
+                ok = false; break;
+            }
+        }
+        if (ok) {
+            for (int g = 0; g < 6; g++) {
+                int off = g * 3;
+                out[off]     = (char)toupper((unsigned char)p[off]);
+                out[off + 1] = (char)toupper((unsigned char)p[off + 1]);
+                if (g < 5) out[off + 2] = ':';
+            }
+            out[17] = '\0';
+            return true;
+        }
+    }
+    return false;
+}
+
+static void emit_arp_json(Buf *b) {
+    buf_putc(b, '[');
+    char *raw = read_file_alloc("/proc/net/arp", 131072, NULL);
+    int emitted = 0;
+    if (raw) {
+        char *p = raw;
+        bool first = true;
+        while (*p) {
+            char *line = p;
+            char *nl = strchr(p, '\n');
+            if (nl) { *nl = '\0'; p = nl + 1; }
+            else p += strlen(p);
+            if (first) { first = false; continue; }
+
+            char ip[64], hwtype[16], flags[16], hwaddr[32], mask[32], dev[48];
+            if (sscanf(line, "%63s %15s %15s %31s %31s %47s",
+                       ip, hwtype, flags, hwaddr, mask, dev) == 6) {
+                if (strcmp(flags, "0x0") == 0) continue;
+                char mac[18];
+                if (!normalize_mac_colon(hwaddr, mac)) continue;
+                if (strcmp(mac, "00:00:00:00:00:00") == 0) continue;
+
+                if (emitted > 0) buf_putc(b, ',');
+                buf_puts(b, "{\"ip\":");
+                buf_put_json_str(b, ip);
+                buf_puts(b, ",\"mac\":");
+                buf_put_json_str(b, mac);
+                buf_puts(b, ",\"device\":");
+                buf_put_json_str(b, dev);
+                buf_puts(b, ",\"flags\":");
+                buf_put_json_str(b, flags);
+                buf_putc(b, '}');
+                emitted++;
+            }
+        }
+        free(raw);
+    }
+    buf_putc(b, ']');
+}
+
+static void emit_dhcp_leases_json(Buf *b) {
+    buf_putc(b, '[');
+    char *raw = read_file_alloc("/tmp/dhcp.leases", 131072, NULL);
+    int emitted = 0;
+    if (raw) {
+        char *p = raw;
+        while (*p) {
+            char *line = p;
+            char *nl = strchr(p, '\n');
+            if (nl) { *nl = '\0'; p = nl + 1; }
+            else p += strlen(p);
+
+            char exp_s[32], mac_raw[32], ip[64], host[128];
+            if (sscanf(line, "%31s %31s %63s %127s", exp_s, mac_raw, ip, host) >= 4) {
+                uint64_t exp = 0;
+                if (!parse_u64_str(exp_s, &exp)) continue;
+                char mac[18];
+                if (!normalize_mac_colon(mac_raw, mac)) continue;
+                const char *hname = (strcmp(host, "*") == 0 || !host[0]) ? ip : host;
+
+                if (emitted > 0) buf_putc(b, ',');
+                buf_puts(b, "{\"expires\":");
+                buf_put_u64(b, exp);
+                buf_puts(b, ",\"mac\":");
+                buf_put_json_str(b, mac);
+                buf_puts(b, ",\"ip\":");
+                buf_put_json_str(b, ip);
+                buf_puts(b, ",\"hostname\":");
+                buf_put_json_str(b, hname);
+                buf_putc(b, '}');
+                emitted++;
+            }
+        }
+        free(raw);
+    }
+    buf_putc(b, ']');
+}
+
+static void extract_uci_value(const char *s, char *out, size_t out_sz) {
+    while (*s && isspace((unsigned char)*s)) s++;
+    size_t i = 0;
+    if (*s == '\'') {
+        s++;
+        while (*s && i + 1 < out_sz) {
+            if (*s == '\'') {
+                if (strncmp(s, "'\\''", 4) == 0) {
+                    out[i++] = '\'';
+                    s += 4;
+                    continue;
+                }
+                break;
+            }
+            out[i++] = *s++;
+        }
+    } else if (*s == '"') {
+        s++;
+        while (*s && *s != '"' && i + 1 < out_sz) {
+            if (*s == '\\' && s[1]) s++;
+            out[i++] = *s++;
+        }
+    } else {
+        while (*s && !isspace((unsigned char)*s) && *s != '#' && i + 1 < out_sz) {
+            out[i++] = *s++;
+        }
+    }
+    out[i] = '\0';
+}
+
+typedef struct {
+    char section_id[64];
+    char mac[20];
+    char ip[64];
+    char name[96];
+    bool ignore;
+    char _pad[3];
+} DhcpHostRec;
+
+static void emit_dhcp_config_and_static_leases(Buf *b) {
+    DhcpHostRec *hosts = (DhcpHostRec *)malloc(256 * sizeof(DhcpHostRec));
+    int hcnt = 0;
+
+    char lan_sec[64] = "";
+    char first_dhcp_sec[64] = "";
+    bool lan_dyn = true;
+    bool first_dhcp_dyn = true;
+
+    char *raw = read_file_alloc("/etc/config/dhcp", 131072, NULL);
+    if (raw && hosts) {
+        int host_idx = 0;
+        int dhcp_idx = 0;
+        int cur_mode = 0; /* 0=other, 1=host, 2=dhcp */
+        DhcpHostRec cur_host;
+        memset(&cur_host, 0, sizeof(cur_host));
+
+        char cur_dhcp_sec[64] = "";
+        char cur_dhcp_iface[64] = "";
+        bool cur_dhcp_dyn = true;
+
+        char *p = raw;
+        while (*p) {
+            char *line = p;
+            char *nl = strchr(p, '\n');
+            if (nl) { *nl = '\0'; p = nl + 1; }
+            else p += strlen(p);
+
+            char *t = trim_inplace(line);
+            if (!*t || *t == '#') continue;
+
+            if (strncmp(t, "config", 6) == 0 && isspace((unsigned char)t[6])) {
+                /* Flush previous section */
+                if (cur_mode == 1 && cur_host.mac[0] && hcnt < 256) {
+                    hosts[hcnt++] = cur_host;
+                } else if (cur_mode == 2 && cur_dhcp_sec[0]) {
+                    if (!first_dhcp_sec[0]) {
+                        snprintf(first_dhcp_sec, sizeof(first_dhcp_sec), "%s", cur_dhcp_sec);
+                        first_dhcp_dyn = cur_dhcp_dyn;
+                    }
+                    if (!lan_sec[0] && strcmp(cur_dhcp_iface, "lan") == 0) {
+                        snprintf(lan_sec, sizeof(lan_sec), "%s", cur_dhcp_sec);
+                        lan_dyn = cur_dhcp_dyn;
+                    }
+                }
+
+                cur_mode = 0;
+                const char *q = t + 6;
+                while (*q && isspace((unsigned char)*q)) q++;
+                char stype[32] = "", sname[64] = "";
+                size_t si = 0;
+                while (*q && !isspace((unsigned char)*q) && si + 1 < sizeof(stype)) stype[si++] = *q++;
+                stype[si] = '\0';
+                while (*q && isspace((unsigned char)*q)) q++;
+                if (*q && *q != '#') extract_uci_value(q, sname, sizeof(sname));
+
+                if (strcmp(stype, "host") == 0) {
+                    cur_mode = 1;
+                    memset(&cur_host, 0, sizeof(cur_host));
+                    if (sname[0]) snprintf(cur_host.section_id, sizeof(cur_host.section_id), "%s", sname);
+                    else snprintf(cur_host.section_id, sizeof(cur_host.section_id), "@host[%d]", host_idx);
+                    host_idx++;
+                } else if (strcmp(stype, "dhcp") == 0) {
+                    cur_mode = 2;
+                    cur_dhcp_iface[0] = '\0';
+                    cur_dhcp_dyn = true;
+                    if (sname[0]) snprintf(cur_dhcp_sec, sizeof(cur_dhcp_sec), "%s", sname);
+                    else snprintf(cur_dhcp_sec, sizeof(cur_dhcp_sec), "@dhcp[%d]", dhcp_idx);
+                    dhcp_idx++;
+                }
+            } else if ((strncmp(t, "option", 6) == 0 && isspace((unsigned char)t[6])) ||
+                       (strncmp(t, "list", 4) == 0 && isspace((unsigned char)t[4]))) {
+                const char *q = (t[0] == 'o') ? (t + 6) : (t + 4);
+                while (*q && isspace((unsigned char)*q)) q++;
+                char key[32] = "", val[128] = "";
+                size_t ki = 0;
+                while (*q && !isspace((unsigned char)*q) && ki + 1 < sizeof(key)) key[ki++] = *q++;
+                key[ki] = '\0';
+                extract_uci_value(q, val, sizeof(val));
+
+                if (cur_mode == 1) {
+                    if (strcmp(key, "mac") == 0 && !cur_host.mac[0]) {
+                        char mac[18];
+                        if (normalize_mac_colon(val, mac)) {
+                            snprintf(cur_host.mac, sizeof(cur_host.mac), "%s", mac);
+                        }
+                    } else if (strcmp(key, "ip") == 0) {
+                        snprintf(cur_host.ip, sizeof(cur_host.ip), "%s", val);
+                    } else if (strcmp(key, "name") == 0) {
+                        snprintf(cur_host.name, sizeof(cur_host.name), "%s", val);
+                    } else if (strcmp(key, "ignore") == 0) {
+                        for (char *c = val; *c; c++) *c = (char)tolower((unsigned char)*c);
+                        cur_host.ignore = (strcmp(val, "1") == 0 || strcmp(val, "true") == 0 || strcmp(val, "yes") == 0);
+                    }
+                } else if (cur_mode == 2) {
+                    if (strcmp(key, "interface") == 0) {
+                        snprintf(cur_dhcp_iface, sizeof(cur_dhcp_iface), "%s", val);
+                    } else if (strcmp(key, "dynamicdhcp") == 0) {
+                        cur_dhcp_dyn = (strcmp(val, "0") != 0);
+                    }
+                }
+            }
+        }
+        /* Flush last section */
+        if (cur_mode == 1 && cur_host.mac[0] && hcnt < 256) {
+            hosts[hcnt++] = cur_host;
+        } else if (cur_mode == 2 && cur_dhcp_sec[0]) {
+            if (!first_dhcp_sec[0]) {
+                snprintf(first_dhcp_sec, sizeof(first_dhcp_sec), "%s", cur_dhcp_sec);
+                first_dhcp_dyn = cur_dhcp_dyn;
+            }
+            if (!lan_sec[0] && strcmp(cur_dhcp_iface, "lan") == 0) {
+                snprintf(lan_sec, sizeof(lan_sec), "%s", cur_dhcp_sec);
+                lan_dyn = cur_dhcp_dyn;
+            }
+        }
+    }
+    free(raw);
+
+    const char *final_lan_sec = lan_sec[0] ? lan_sec : (first_dhcp_sec[0] ? first_dhcp_sec : "lan");
+    bool final_dyn = lan_sec[0] ? lan_dyn : first_dhcp_dyn;
+
+    /* Emit staticLeases (non-ignored hosts with mac + ip) */
+    buf_puts(b, ",\"staticLeases\":[");
+    int s_emitted = 0;
+    for (int i = 0; i < hcnt; i++) {
+        if (hosts[i].ignore || !hosts[i].ip[0]) continue;
+        if (s_emitted > 0) buf_putc(b, ',');
+        buf_puts(b, "{\"sectionId\":");
+        buf_put_json_str(b, hosts[i].section_id);
+        buf_puts(b, ",\"mac\":");
+        buf_put_json_str(b, hosts[i].mac);
+        buf_puts(b, ",\"ip\":");
+        buf_put_json_str(b, hosts[i].ip);
+        if (hosts[i].name[0]) {
+            buf_puts(b, ",\"name\":");
+            buf_put_json_str(b, hosts[i].name);
+        }
+        buf_putc(b, '}');
+        s_emitted++;
+    }
+    buf_putc(b, ']');
+
+    /* Emit dhcpConfig (lanSection, dynamicDhcp, ignoredHosts) to eliminate uci show/get forks */
+    buf_puts(b, ",\"dhcpConfig\":{\"lanSection\":");
+    buf_put_json_str(b, final_lan_sec);
+    buf_puts(b, ",\"dynamicDhcp\":");
+    buf_puts(b, final_dyn ? "true" : "false");
+    buf_puts(b, ",\"ignoredHosts\":[");
+    int ig_emitted = 0;
+    for (int i = 0; i < hcnt; i++) {
+        if (!hosts[i].ignore) continue;
+        if (ig_emitted > 0) buf_putc(b, ',');
+        buf_puts(b, "{\"sectionId\":");
+        buf_put_json_str(b, hosts[i].section_id);
+        buf_puts(b, ",\"mac\":");
+        buf_put_json_str(b, hosts[i].mac);
+        if (hosts[i].name[0]) {
+            buf_puts(b, ",\"name\":");
+            buf_put_json_str(b, hosts[i].name);
+        }
+        buf_puts(b, ",\"ignore\":true}");
+        ig_emitted++;
+    }
+    buf_puts(b, "]}");
+
+    free(hosts);
+}
+
+static void emit_luci_paths_json(Buf *b) {
+    char *status_menu = read_file_alloc("/usr/share/luci/menu.d/luci-mod-status.json", 65536, NULL);
+    char *system_menu = read_file_alloc("/usr/share/luci/menu.d/luci-mod-system.json", 65536, NULL);
+
+    bool has_ip_pkg = file_exists_path("/usr/libexec/ip-tiny") || file_exists_path("/usr/libexec/ip-full");
+    const char *routes = (status_menu && strstr(status_menu, "\"admin/status/routesj\"") && has_ip_pkg)
+        ? "/cgi-bin/luci/admin/status/routesj"
+        : "/cgi-bin/luci/admin/status/routes";
+
+    const char *syslog = (status_menu && strstr(status_menu, "\"admin/status/logs/syslog\""))
+        ? "/cgi-bin/luci/admin/status/logs/syslog"
+        : "/cgi-bin/luci/admin/status/syslog";
+
+    bool has_mounts = file_exists_path("/sbin/block") &&
+        (!system_menu || !system_menu[0] || strstr(system_menu, "\"admin/system/mounts\"") != NULL);
+    const char *mounts = has_mounts
+        ? "/cgi-bin/luci/admin/system/mounts"
+        : "/cgi-bin/luci/admin/system/system";
+
+    bool has_mwan3 = file_exists_path("/usr/share/luci/menu.d/luci-app-mwan3.json");
+    bool has_mm = file_exists_path("/usr/share/luci/menu.d/luci-proto-modemmanager.json") ||
+                  file_exists_path("/usr/share/luci/menu.d/luci-app-modemmanager.json");
+    bool has_wireless = file_exists_path("/etc/config/wireless");
+    bool has_ttyd = file_exists_path("/usr/bin/ttyd");
+
+    buf_puts(b, "{\"routes\":");          buf_put_json_str(b, routes);
+    buf_puts(b, ",\"syslog\":");          buf_put_json_str(b, syslog);
+    buf_puts(b, ",\"mounts\":");          buf_put_json_str(b, mounts);
+    buf_puts(b, ",\"modem\":\"/cgi-bin/luci/admin/status/modemmanager\"");
+    buf_puts(b, ",\"hasMounts\":");       buf_puts(b, has_mounts ? "true" : "false");
+    buf_puts(b, ",\"hasMwan3\":");        buf_puts(b, has_mwan3 ? "true" : "false");
+    buf_puts(b, ",\"hasModemManager\":"); buf_puts(b, has_mm ? "true" : "false");
+    buf_puts(b, ",\"hasWireless\":");     buf_puts(b, has_wireless ? "true" : "false");
+    buf_puts(b, ",\"hasTtyd\":");         buf_puts(b, has_ttyd ? "true" : "false");
+    buf_putc(b, '}');
+
+    free(status_menu);
+    free(system_menu);
+}
+
 /* ---------------- Main ---------------- */
 
 int main(void) {
@@ -1926,6 +2290,17 @@ int main(void) {
 
     buf_puts(&out, ",\"processes\":");
     emit_processes_json(&out, ci.cpu_threads, ci.total_jiffies_all);
+
+    buf_puts(&out, ",\"arp\":");
+    emit_arp_json(&out);
+
+    buf_puts(&out, ",\"dhcpLeases\":");
+    emit_dhcp_leases_json(&out);
+
+    emit_dhcp_config_and_static_leases(&out);
+
+    buf_puts(&out, ",\"luciPaths\":");
+    emit_luci_paths_json(&out);
 
     buf_puts(&out, "}\n");
 

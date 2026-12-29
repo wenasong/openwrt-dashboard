@@ -62,6 +62,7 @@ import { DualThroughputChart, Sparkline } from './Charts'
 import { AnimatedNumber, SpeedtestGauge } from './SpeedtestGauge'
 import { Mwan3Card } from './Mwan3Card'
 import { CellularCard } from './CellularCard'
+import { GpsNtpCard } from './GpsNtpCard'
 
 interface NetworkViewProps {
   snapshot: DashboardSnapshot
@@ -1352,6 +1353,9 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               reconnecting={reconnectingLte}
             />
           )}
+          {(snapshot.gps?.present || snapshot.ntp?.present) && (
+            <GpsNtpCard gps={snapshot.gps} ntp={snapshot.ntp} />
+          )}
           {/* ISP Health Monitor (Multi-Target Latency, Jitter, Loss & WAN Events) */}
           {snapshot.ispHealth && (
             <section className="glass-panel rounded-3xl p-5 sm:p-6">
@@ -1868,6 +1872,9 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               onReconnectLte={onReconnectLte}
               reconnecting={reconnectingLte}
             />
+          )}
+          {(snapshot.gps?.present || snapshot.ntp?.present) && (
+            <GpsNtpCard gps={snapshot.gps} ntp={snapshot.ntp} />
           )}
           {/* Physical Switch Port Mapping Card */}
           <section className="glass-panel rounded-3xl p-5 sm:p-6">

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 TARGET="${1:-root@192.168.1.1}"
+SKIP_FTLC="${SKIP_FTLC:-0}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 SSH_OPTS=(-o StrictHostKeyChecking=accept-new)
@@ -23,15 +24,16 @@ ssh "${SSH_OPTS[@]}" "$TARGET" '
       opkg update && opkg install lua lua-cjson libubus-lua luci-lib-nixio
     fi
   fi
+  [ -x /etc/init.d/dashboard-gpsd ] && /etc/init.d/dashboard-gpsd stop 2>/dev/null || true
   rm -rf /www/dashboard/assets
+  rm -f /www/cgi-bin/dashboard-api /usr/sbin/dashboard-telemetry /usr/sbin/dashboard-probe /usr/sbin/dashboard-gpsd /www/dashboard/agent/node-agent-x86_64
   mkdir -p /www/dashboard/agent /www/cgi-bin /etc/dashboard /usr/sbin /usr/share/luci/menu.d /www/luci-static/resources/view/status
 '
 
-echo "3/4 Uploading SPA bundle, Lua CGI API, backend services & modern LuCI menu..."
+echo "3/4 Uploading SPA bundle, API, backend services & modern LuCI menu..."
 scp "${SCP_OPTS[@]}" -r dist/* "${TARGET}:/www/dashboard/"
 scp "${SCP_OPTS[@]}" openwrt/www/favicon.ico "${TARGET}:/www/favicon.ico"
 scp "${SCP_OPTS[@]}" openwrt/agent/armlogin-agent.py openwrt/agent/armlogin-agent-openwrt.uc openwrt/agent/install-agent.sh "${TARGET}:/www/dashboard/agent/"
-scp "${SCP_OPTS[@]}" openwrt/www/cgi-bin/dashboard-api "${TARGET}:/www/cgi-bin/dashboard-api"
 scp "${SCP_OPTS[@]}" openwrt/usr/sbin/dashboard-alert-monitor openwrt/usr/sbin/dashboard-client-control openwrt/usr/sbin/dashboard-schedule-runner openwrt/usr/sbin/dashboard-speedtest openwrt/usr/sbin/dashboard-updater "${TARGET}:/usr/sbin/"
 scp "${SCP_OPTS[@]}" openwrt/etc/firewall.dashboard-clients "${TARGET}:/etc/firewall.dashboard-clients"
 scp "${SCP_OPTS[@]}" openwrt/etc/init.d/dashboard-client-control openwrt/etc/init.d/dashboard-schedules "${TARGET}:/etc/init.d/"
@@ -43,19 +45,56 @@ if ! ssh "${SSH_OPTS[@]}" "$TARGET" "[ -f /etc/dashboard/servers.json ]"; then
 fi
 
 TARGET_ARCH="$(ssh "${SSH_OPTS[@]}" "$TARGET" "uname -m" | tr -d '\r\n')"
-if [ "$TARGET_ARCH" = "x86_64" ]; then
+if [ "$SKIP_FTLC" != "1" ] && [ "$TARGET_ARCH" = "x86_64" ]; then
+  FTLC_BIN=""
+  if command -v ftlc >/dev/null 2>&1; then
+    FTLC_BIN="$(command -v ftlc)"
+  elif [ -x "${HOME}/.ftlc/bin/ftlc" ]; then
+    FTLC_BIN="${HOME}/.ftlc/bin/ftlc"
+  fi
+  if [ -n "$FTLC_BIN" ]; then
+    echo "    Building & ISA-auditing FTLC C23 native accelerators (default on x86_64)..."
+    FTLC="$FTLC_BIN" sh openwrt/native/build-ftlc.sh
+  else
+    echo "    FTLC toolchain not detected; skipping native build (pure-Lua fallback active)."
+  fi
+elif [ "$SKIP_FTLC" = "1" ]; then
+  echo "    SKIP_FTLC=1 set; skipping FTLC native build/upload."
+else
+  echo "    Target arch is '${TARGET_ARCH}' (non-x86_64); using pure-Lua runtime."
+fi
+
+if [ "$SKIP_FTLC" != "1" ] && [ "$TARGET_ARCH" = "x86_64" ] && [ -f openwrt/native/bin/dashboard-cgi ]; then
+  echo "    Uploading FTLC x86_64 native CGI router: dashboard-cgi -> /www/cgi-bin/dashboard-api..."
+  scp "${SCP_OPTS[@]}" openwrt/www/cgi-bin/dashboard-api "${TARGET}:/usr/sbin/dashboard-api-lua"
+  scp "${SCP_OPTS[@]}" openwrt/native/bin/dashboard-cgi "${TARGET}:/www/cgi-bin/dashboard-api"
+else
+  scp "${SCP_OPTS[@]}" openwrt/www/cgi-bin/dashboard-api "${TARGET}:/www/cgi-bin/dashboard-api"
+fi
+
+if [ "$SKIP_FTLC" != "1" ] && [ "$TARGET_ARCH" = "x86_64" ]; then
   if [ -f openwrt/native/bin/dashboard-telemetry ]; then
-    echo "    Uploading optional FTLC x86_64 native accelerator: dashboard-telemetry..."
+    echo "    Uploading FTLC x86_64 native accelerator: dashboard-telemetry..."
     scp "${SCP_OPTS[@]}" openwrt/native/bin/dashboard-telemetry "${TARGET}:/usr/sbin/dashboard-telemetry"
   fi
   if [ -f openwrt/native/bin/dashboard-probe ]; then
-    echo "    Uploading optional FTLC x86_64 native accelerator: dashboard-probe..."
+    echo "    Uploading FTLC x86_64 native accelerator: dashboard-probe..."
     scp "${SCP_OPTS[@]}" openwrt/native/bin/dashboard-probe "${TARGET}:/usr/sbin/dashboard-probe"
   fi
+  if [ -f openwrt/native/bin/dashboard-gpsd ]; then
+    echo "    Uploading FTLC x86_64 native GPS/NTP daemon: dashboard-gpsd..."
+    scp "${SCP_OPTS[@]}" openwrt/native/bin/dashboard-gpsd "${TARGET}:/usr/sbin/dashboard-gpsd"
+  fi
+  if [ -f openwrt/etc/init.d/dashboard-gpsd ]; then
+    scp "${SCP_OPTS[@]}" openwrt/etc/init.d/dashboard-gpsd "${TARGET}:/etc/init.d/dashboard-gpsd"
+  fi
 fi
-if [ -f openwrt/native/bin/node-agent ]; then
-  echo "    Uploading optional FTLC x86_64 mini-server agent: node-agent-x86_64..."
+if [ "$SKIP_FTLC" != "1" ] && [ -f openwrt/native/bin/node-agent ]; then
+  echo "    Uploading FTLC x86_64 mini-server agent: node-agent-x86_64..."
   scp "${SCP_OPTS[@]}" openwrt/native/bin/node-agent "${TARGET}:/www/dashboard/agent/node-agent-x86_64"
+fi
+if [ -f openwrt/etc/chrony/chrony.conf ] && ssh "${SSH_OPTS[@]}" "$TARGET" "[ -d /etc/chrony ]"; then
+  scp "${SCP_OPTS[@]}" openwrt/etc/chrony/chrony.conf "${TARGET}:/etc/chrony/chrony.conf"
 fi
 
 echo "4/4 Setting permissions, persisting sysupgrade list & reloading uhttpd/rpcd..."
@@ -66,19 +105,27 @@ ssh "${SSH_OPTS[@]}" "$TARGET" '
   for p in /www/dashboard /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js; do
     grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
   done
-  for b in /usr/sbin/dashboard-telemetry /usr/sbin/dashboard-probe; do
+  for b in /usr/sbin/dashboard-api-lua /usr/sbin/dashboard-telemetry /usr/sbin/dashboard-probe /usr/sbin/dashboard-gpsd /etc/init.d/dashboard-gpsd; do
     if [ -f "$b" ]; then
       chmod +x "$b"
       chown root:root "$b"
       grep -qxF "$b" /etc/sysupgrade.conf 2>/dev/null || echo "$b" >> /etc/sysupgrade.conf
     fi
   done
+  if [ -f /etc/chrony/chrony.conf ]; then
+    chown root:root /etc/chrony/chrony.conf
+    grep -qxF /etc/chrony/chrony.conf /etc/sysupgrade.conf 2>/dev/null || echo /etc/chrony/chrony.conf >> /etc/sysupgrade.conf
+  fi
   if [ -f /www/dashboard/agent/node-agent-x86_64 ]; then
     chmod +x /www/dashboard/agent/node-agent-x86_64
     chown root:root /www/dashboard/agent/node-agent-x86_64
   fi
   chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js
-  rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/
+  if [ -x /etc/init.d/dashboard-gpsd ]; then
+    /etc/init.d/dashboard-gpsd enable 2>/dev/null || true
+    /etc/init.d/dashboard-gpsd restart 2>/dev/null || true
+  fi
+  rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/ /tmp/dashboard-overview-meta.json
   /etc/init.d/rpcd restart
   /etc/init.d/uhttpd restart
   sync

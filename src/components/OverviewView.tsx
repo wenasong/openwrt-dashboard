@@ -53,6 +53,7 @@ import { ServerCard } from './ServerCard'
 import { CameraCard } from './CameraCard'
 import { CellularCard } from './CellularCard'
 import { Mwan3Card } from './Mwan3Card'
+import { GpsNtpCard } from './GpsNtpCard'
 import { useSortableGrid } from '../hooks/useSortableGrid'
 import { formatCpuArch, getLinkTarget, resolveRouterLink } from '../services/routerLinks'
 
@@ -959,6 +960,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           onReconnectLte={onReconnectLte}
           reconnecting={reconnectingLte}
         />
+      )}
+
+      {/* REALTIME GNSS LOCATION & STRATUM 1 NTP SERVER */}
+      {(snapshot.gps?.present || snapshot.ntp?.present) && (
+        <GpsNtpCard gps={snapshot.gps} ntp={snapshot.ntp} />
       )}
 
       {/* MINI SERVERS OVERVIEW SECTION */}

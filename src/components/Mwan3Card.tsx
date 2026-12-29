@@ -71,8 +71,8 @@ function getStatusBadge(iface: Mwan3InterfaceStatus): {
   if (norm === 'online') {
     return {
       label: 'Online',
-      badgeClass: 'bg-sky-500/12 text-sky-700 ring-sky-500/25 dark:text-sky-300',
-      dotClass: 'bg-sky-500',
+      badgeClass: 'bg-emerald-500/15 text-emerald-700 ring-emerald-500/30 dark:text-emerald-300',
+      dotClass: 'bg-emerald-500',
       pulse: true,
     }
   }
@@ -210,11 +210,13 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
             <div
               key={iface.id}
               className={`flex h-full flex-col justify-between rounded-2xl p-3.5 transition-all ${
-                iface.active
-                  ? 'border border-emerald-500/50 bg-gradient-to-b from-emerald-500/[0.10] to-emerald-500/[0.02] shadow-sm shadow-emerald-500/10 ring-1 ring-emerald-500/25 dark:border-emerald-400/45 dark:from-emerald-500/[0.14] dark:to-emerald-500/[0.03]'
-                  : isMuted
-                    ? 'glass-inset opacity-80 hover:opacity-100'
-                    : 'glass-inset hover:border-sky-400/40'
+                iface.active && isOnline
+                  ? 'border border-emerald-500/50 bg-gradient-to-b from-emerald-500/[0.11] to-emerald-500/[0.03] shadow-sm shadow-emerald-500/10 ring-1 ring-emerald-500/25 dark:border-emerald-400/45 dark:from-emerald-500/[0.15] dark:to-emerald-500/[0.04]'
+                  : isOnline
+                    ? 'border border-emerald-500/25 bg-emerald-500/[0.03] hover:border-emerald-500/40 dark:border-emerald-400/25 dark:bg-emerald-500/[0.045] dark:hover:border-emerald-400/40'
+                    : isMuted
+                      ? 'glass-inset opacity-80 hover:opacity-100'
+                      : 'glass-inset hover:border-sky-400/40'
               }`}
             >
               <div>
@@ -223,7 +225,7 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
                   <div className="flex items-center gap-1.5">
                     <span
                       className={`rounded-md px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold ${
-                        iface.active
+                        iface.active || isOnline
                           ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                           : 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-slate-300'
                       }`}
@@ -254,9 +256,9 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
                   <div
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ring-1 ${
                       iface.active
-                        ? 'bg-emerald-500/15 text-emerald-600 ring-emerald-500/25 dark:text-emerald-400'
+                        ? 'bg-emerald-500/18 text-emerald-600 ring-emerald-500/30 dark:text-emerald-300'
                         : isOnline
-                          ? 'bg-sky-500/12 text-sky-600 ring-sky-500/20 dark:text-sky-400'
+                          ? 'bg-emerald-500/12 text-emerald-600 ring-emerald-500/25 dark:text-emerald-400'
                           : 'bg-slate-900/[0.05] text-slate-500 ring-slate-900/5 dark:bg-white/[0.06] dark:text-slate-400 dark:ring-white/10'
                     }`}
                   >

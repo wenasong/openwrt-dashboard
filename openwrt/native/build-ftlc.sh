@@ -27,10 +27,12 @@ done
 
 mkdir -p "$BIN_DIR"
 
+EXPLICIT_TARGETS=0
 if [ "$#" -gt 0 ]; then
     TARGETS="$*"
+    EXPLICIT_TARGETS=1
 else
-    TARGETS="dashboard-telemetry dashboard-probe node-agent"
+    TARGETS="dashboard-telemetry dashboard-probe node-agent dashboard-cgi dashboard-gpsd"
 fi
 
 FTLC_VERSION="$("$FTLC" --version 2>&1 | head -n 1)"
@@ -90,12 +92,17 @@ audit_isa() {
     return 0
 }
 
+BUILT_COUNT=0
 for target in $TARGETS; do
     src="$SCRIPT_DIR/$target.c"
     out="$BIN_DIR/$target"
     if [ ! -f "$src" ]; then
-        echo "ERROR: source file not found: $src" >&2
-        exit 1
+        if [ "$EXPLICIT_TARGETS" -eq 1 ]; then
+            echo "ERROR: source file not found: $src" >&2
+            exit 1
+        fi
+        echo "==> Skipping $target ($target.c not present)"
+        continue
     fi
 
     echo "==> Compiling $target.c -> bin/$target"
@@ -104,6 +111,12 @@ for target in $TARGETS; do
     sz="$(wc -c < "$out" | tr -d ' ')"
     echo "    [BUILT]  $target: $sz bytes"
     audit_isa "$out"
+    BUILT_COUNT=$((BUILT_COUNT + 1))
 done
 
-echo "==> All FTLC builds and Atom C2358 ISA audits PASSED."
+if [ "$BUILT_COUNT" -eq 0 ]; then
+    echo "ERROR: No FTLC targets were built." >&2
+    exit 1
+fi
+
+echo "==> All $BUILT_COUNT FTLC build(s) and Atom C2358 ISA audits PASSED."
