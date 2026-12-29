@@ -998,7 +998,7 @@ static void write_gps_json(const char *path, gps_state_t *gps) {
                  sats_in_view, gps->source);
     } else if (gps->nmea_active) {
         snprintf(status_note, sizeof(status_note),
-                 "EM7430 GNSS active via %s — searching for satellites (0 in view; indoor/no external GPS antenna)",
+                 "EM7430 GNSS active via %s — searching for satellites (0 in view; passive antenna / indoor sky view)",
                  gps->source);
     } else {
         snprintf(status_note, sizeof(status_note),
