@@ -128,7 +128,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const [copiedIp, setCopiedIp] = useState(false)
 
   const { isp, system, memory, storage, interfaces, conntrack, servers, cameras = [], clients = [] } = snapshot
-  const wan = interfaces.find((i) => i.id === 'wan') ?? interfaces[0]
+  const wanPriority = ['wan', 'wanb', 'wan2', 'wan3', 'wan4', 'wwan']
+  const wan =
+    wanPriority
+      .map((id) => interfaces.find((i) => i.id === id && i.status === 'up'))
+      .find(Boolean) ??
+    interfaces.find((i) => i.id === 'wan') ??
+    interfaces[0]
   const rootMount = storage[0]
 
   const totalClientsCount = clients.length

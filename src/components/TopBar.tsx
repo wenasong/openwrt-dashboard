@@ -54,7 +54,7 @@ interface TopBarProps {
 const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
   overview: {
     title: 'Router & Homelab Overview',
-    subtitle: 'Ruijie RG-MA3036 (IPQ5018) · Mini Server Fleet',
+    subtitle: 'OpenWrt Router · Mini Server Fleet',
   },
   servers: {
     title: 'Mini Servers',
@@ -66,7 +66,7 @@ const SECTION_META: Record<NavSection, { title: string; subtitle: string }> = {
   },
   network: {
     title: 'Network & Connected Clients',
-    subtitle: 'WAN (PPPoE) / LAN Bridge interfaces and active DHCP leases',
+    subtitle: 'Multi-WAN / LTE / LAN Bridge interfaces and active DHCP leases',
   },
   system: {
     title: 'System Processes & Logs',

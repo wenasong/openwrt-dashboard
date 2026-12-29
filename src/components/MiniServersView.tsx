@@ -234,7 +234,7 @@ export const MiniServersView: React.FC<MiniServersViewProps> = ({
     window.location.hostname !== 'localhost' &&
     window.location.hostname !== '127.0.0.1'
       ? window.location.origin
-      : 'http://192.168.1.1:8088'
+      : 'http://192.168.1.1'
   const agentHostPort = agentOrigin.replace(/^https?:\/\//, '')
   const agentCommand = `curl -fsSL ${agentOrigin}/dashboard/agent/install-agent.sh | sh -s -- ${agentHostPort}`
 

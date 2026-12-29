@@ -72,9 +72,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     window.location.hostname !== 'localhost' &&
     window.location.hostname !== '127.0.0.1'
       ? window.location.origin
-      : settings.routerUrl.replace(/\/+$/, '') || 'http://192.168.1.1:8088'
+      : settings.routerUrl.replace(/\/+$/, '') || 'http://192.168.1.1'
   const currentHost = currentOrigin.replace(/^https?:\/\//, '').replace(/:\d+$/, '')
-  const deployCmd = `./deploy/install-ruijie.sh admin@${currentHost}`
+  const deployCmd = `./deploy/install-openwrt.sh root@${currentHost}`
 
   const copyDeploy = () => {
     navigator.clipboard?.writeText(deployCmd)
@@ -120,7 +120,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               value={draft.routerUrl}
               onChange={(e) => setDraft({ ...draft, routerUrl: e.target.value })}
-              placeholder="http://192.168.1.1:8088"
+              placeholder="http://192.168.1.1"
               className="font-mono-tabular mt-1.5 w-full rounded-xl border border-slate-200 bg-white/80 px-3 py-2 text-xs outline-none focus:border-sky-400 dark:border-white/10 dark:bg-white/[0.06]"
             />
           </label>
@@ -148,7 +148,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Quick Services Dock URLs
               </h4>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Customize links for Ruijie eWeb, LuCI Admin, Interfaces, Firewall, and Logs
+                Customize links for Multi-WAN, LuCI Admin, Interfaces, Firewall, and Logs
               </p>
             </div>
             <button
@@ -502,7 +502,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {/* Deploy onto Ruijie RG-MA3036 Card */}
+      {/* Deploy onto OpenWrt Router Card */}
       <section className="glass-panel rounded-3xl p-5 sm:p-6">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
@@ -510,7 +510,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <div>
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-              Deploy Directly to Ruijie RG-MA3036 ({currentHost})
+              Deploy Directly to OpenWrt ({currentHost})
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Installs the Dashboard SPA, native Lua/ubus collector, and LuCI menu entry

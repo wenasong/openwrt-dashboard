@@ -1,0 +1,97 @@
+param(
+    [Parameter(Position = 0)]
+    [string]$Target = "root@192.168.1.1",
+    [string]$IdentityFile = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RootDir = Split-Path -Parent $ScriptDir
+
+$SshOpts = @("-o", "StrictHostKeyChecking=accept-new")
+$ScpOpts = @("-O", "-o", "StrictHostKeyChecking=accept-new")
+if ($IdentityFile -ne "") {
+    $SshOpts += @("-i", $IdentityFile)
+    $ScpOpts += @("-i", $IdentityFile)
+}
+
+Write-Host "1/4 Building OpenWrt Dashboard production bundle..." -ForegroundColor Cyan
+Push-Location $RootDir
+try {
+    & npm.cmd run build
+    if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
+
+    Write-Host "    Pre-compressing static JS/CSS assets for uhttpd..." -ForegroundColor Gray
+    Get-ChildItem -Path "dist\assets" -File | Where-Object { $_.Extension -in ".js", ".css" } | ForEach-Object {
+        $srcPath = $_.FullName
+        $gzPath = "$srcPath.gz"
+        $inStream = [System.IO.File]::OpenRead($srcPath)
+        $outStream = [System.IO.File]::Create($gzPath)
+        $gzipStream = New-Object System.IO.Compression.GZipStream($outStream, [System.IO.Compression.CompressionLevel]::Optimal)
+        try {
+            $inStream.CopyTo($gzipStream)
+        } finally {
+            $gzipStream.Dispose()
+            $outStream.Dispose()
+            $inStream.Dispose()
+        }
+    }
+
+    Write-Host "2/4 Checking Lua runtime & preparing directories on $Target..." -ForegroundColor Cyan
+    $prepCmd = @'
+if ! command -v lua >/dev/null 2>&1; then
+  if command -v apk >/dev/null 2>&1; then
+    apk update && apk add lua lua-cjson libubus-lua luci-lib-nixio
+  elif command -v opkg >/dev/null 2>&1; then
+    opkg update && opkg install lua lua-cjson libubus-lua luci-lib-nixio
+  fi
+fi
+rm -rf /www/dashboard/assets
+mkdir -p /www/dashboard/agent /www/cgi-bin /etc/dashboard /usr/sbin /usr/share/luci/menu.d /www/luci-static/resources/view/status
+'@ -replace "`r`n", "`n"
+    & ssh @SshOpts $Target $prepCmd
+    if ($LASTEXITCODE -ne 0) { throw "SSH preparation failed" }
+
+    Write-Host "3/4 Uploading SPA bundle, Lua CGI API, alert monitor & modern LuCI menu..." -ForegroundColor Cyan
+    & scp @ScpOpts -r "dist\*" "${Target}:/www/dashboard/"
+    & scp @ScpOpts "openwrt\www\favicon.ico" "${Target}:/www/favicon.ico"
+    & scp @ScpOpts "openwrt\agent\armlogin-agent.py" "openwrt\agent\armlogin-agent-openwrt.uc" "openwrt\agent\install-agent.sh" "${Target}:/www/dashboard/agent/"
+    & scp @ScpOpts "openwrt\www\cgi-bin\dashboard-api" "${Target}:/www/cgi-bin/dashboard-api"
+    & scp @ScpOpts "openwrt\usr\sbin\dashboard-alert-monitor" "${Target}:/usr/sbin/dashboard-alert-monitor"
+    & scp @ScpOpts "openwrt\usr\share\luci\menu.d\luci-app-dashboard.json" "${Target}:/usr/share/luci/menu.d/luci-app-dashboard.json"
+    & scp @ScpOpts "openwrt\www\luci-static\resources\view\status\dashboard.js" "${Target}:/www/luci-static/resources/view/status/dashboard.js"
+
+    & ssh @SshOpts $Target "[ -f /etc/dashboard/servers.json ]"
+    if ($LASTEXITCODE -ne 0) {
+        & scp @ScpOpts "openwrt\etc\dashboard\servers.json" "${Target}:/etc/dashboard/servers.json"
+    }
+
+    Write-Host "4/4 Setting permissions, persisting sysupgrade list & reloading uhttpd/rpcd..." -ForegroundColor Cyan
+    $remoteCmd = @'
+chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
+for f in /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /www/dashboard/agent/install-agent.sh; do
+  sed -i 's/\r$//' "$f"
+done
+for p in /www/dashboard /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js; do
+  grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
+done
+chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/
+/etc/init.d/rpcd restart
+/etc/init.d/uhttpd restart
+sync
+'@ -replace "`r`n", "`n"
+
+    & ssh @SshOpts $Target $remoteCmd
+    if ($LASTEXITCODE -ne 0) { throw "Remote activation failed" }
+
+    $HostIp = ($Target -split "@")[-1]
+    Write-Host ""
+    Write-Host "Deployment complete!" -ForegroundColor Green
+    Write-Host "  -> Standalone Dashboard       : http://${HostIp}/dashboard/"
+    Write-Host "  -> OpenWrt LuCI Integration   : http://${HostIp}/cgi-bin/luci/admin/status/dashboard"
+    Write-Host "  -> Live API Endpoint          : http://${HostIp}/cgi-bin/dashboard-api?action=overview"
+} finally {
+    Pop-Location
+}

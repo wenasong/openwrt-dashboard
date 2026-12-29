@@ -410,7 +410,7 @@ export const App: React.FC = () => {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `ruijie-rg-ma3036-backup-${new Date().toISOString().slice(0, 10)}.json`
+    a.download = `openwrt-dashboard-backup-${new Date().toISOString().slice(0, 10)}.json`
     a.click()
     URL.revokeObjectURL(url)
     showToast('Dashboard backup downloaded.')
@@ -473,7 +473,7 @@ export const App: React.FC = () => {
   }
 
   if (authState === 'unauthenticated') {
-    const routerHost = settings.routerUrl.replace(/^https?:\/\//, '') || '192.168.1.1:8088'
+    const routerHost = settings.routerUrl.replace(/^https?:\/\//, '') || '192.168.1.1'
     return (
       <LoginView
         onLogin={handleLogin}

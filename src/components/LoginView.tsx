@@ -23,8 +23,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!username.trim() || !password) {
-      setError('Please enter both username and password.')
+    if (!username.trim()) {
+      setError('Please enter a username.')
       return
     }
     setSubmitting(true)
@@ -73,7 +73,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <Router className="h-7 w-7" />
           </div>
           <h1 className="mt-4 text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
-            Ruijie RG-MA3036
+            OpenWrt Dashboard
           </h1>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             OpenWrt Dashboard · <span className="font-mono-tabular">{routerHost}</span>
@@ -117,7 +117,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 autoFocus
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter password"
+                placeholder="Enter password (leave blank if unset)"
                 className="w-full rounded-2xl border border-slate-200/90 bg-white/80 py-2.5 pr-10 pl-10 text-sm text-slate-900 placeholder-slate-400 outline-none transition-all focus:border-sky-400 focus:ring-2 focus:ring-sky-500/20 dark:border-white/10 dark:bg-white/[0.06] dark:text-white"
               />
               <button
