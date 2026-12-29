@@ -1,0 +1,45 @@
+# VeloCloud Edge 680 / Edge 680N (Dell EMC VEP1485) — eMMC Wear Saver, Watchdog Disable & SFP+ TX Enable
+
+# 1. eMMC / SSD wear reduction
+mount -o remount,noatime,nodiratime,commit=300 /overlay 2>/dev/null || true
+mount -o remount,ro,noatime /boot 2>/dev/null || true
+
+# 2. CPU performance governor (Intel Atom C3958 16C Denverton)
+for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+	[ -w "$g" ] && echo performance > "$g" 2>/dev/null || true
+done
+
+# 3. Dynamically locate Intel Denverton iSMT SMBus controller
+ISMT="$(i2cdetect -l 2>/dev/null | awk '/iSMT/{gsub("i2c-","",$1); print $1; exit}')"
+if [ -n "$ISMT" ]; then
+	# (a) Disable VEP1400/Edge 680 hardware watchdog at 0x22 (prevents 5-minute reboot loop)
+	if i2cget -y "$ISMT" 0x22 0x00 >/dev/null 2>&1; then
+		i2cset -y "$ISMT" 0x22 0x00 0x00 b 2>/dev/null || true
+	fi
+
+	# (b) System CPLD at 0x31: clear WDT enable bit 3 in reg 0x0d (0=off, 1=on)
+	CPLD_WDT="$(i2cget -y "$ISMT" 0x31 0x0d 2>/dev/null || true)"
+	case "$CPLD_WDT" in
+		0x[0-9a-fA-F]*)
+			if [ $((CPLD_WDT & 0x08)) -ne 0 ]; then
+				NEW_WDT="$(printf '0x%02x' $((CPLD_WDT & 0xf7)))"
+				i2cset -y "$ISMT" 0x31 0x0d "$NEW_WDT" b 2>/dev/null || true
+			fi
+			;;
+	esac
+
+	# (c) System CPLD at 0x31: clear SFP+ TX Disable bit 7 on SFP0 (0x10) & SFP1 (0x11)
+	for REG in 0x10 0x11; do
+		SFP_VAL="$(i2cget -y "$ISMT" 0x31 "$REG" 2>/dev/null || true)"
+		case "$SFP_VAL" in
+			0x[0-9a-fA-F]*)
+				if [ $((SFP_VAL & 0x80)) -ne 0 ]; then
+					NEW_SFP="$(printf '0x%02x' $((SFP_VAL & 0x7f)))"
+					i2cset -y "$ISMT" 0x31 "$REG" "$NEW_SFP" b 2>/dev/null || true
+				fi
+				;;
+		esac
+	done
+fi
+
+exit 0

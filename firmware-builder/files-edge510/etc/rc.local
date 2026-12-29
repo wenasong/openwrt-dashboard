@@ -1,0 +1,26 @@
+# VeloCloud Edge 510 — Flash Wear Reduction, Performance Governor, Watchdog Disable & M.2 LTE Power-On
+
+# 1. Flash / eMMC wear reduction
+mount -o remount,noatime,nodiratime,commit=300 /overlay 2>/dev/null || true
+mount -o remount,ro,noatime /boot 2>/dev/null || true
+
+# 2. CPU performance governor (Intel Atom C2358 7W TDP)
+for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+	[ -w "$g" ] && echo performance > "$g" 2>/dev/null || true
+done
+
+# 3. Dynamically locate Intel iSMT SMBus controller
+ISMT="$(i2cdetect -l 2>/dev/null | awk '/iSMT/{gsub("i2c-","",$1); print $1; exit}')"
+if [ -n "$ISMT" ]; then
+	# Disable Edge 510 PIC hardware watchdog at 0x24 (prevents 5-minute reboot loop)
+	if i2cget -y "$ISMT" 0x24 0x00 >/dev/null 2>&1; then
+		i2cset -y "$ISMT" 0x24 0x00 0x00 2>/dev/null || true
+		i2cset -y "$ISMT" 0x24 0x01 0x00 2>/dev/null || true
+	fi
+	# Power on Edge 510 internal M.2 LTE slot (PCA9539 GPIO expander at 0x74)
+	if i2cget -y "$ISMT" 0x74 0x03 >/dev/null 2>&1; then
+		i2cset -y "$ISMT" 0x74 3 0x9f 2>/dev/null || true
+	fi
+fi
+
+exit 0

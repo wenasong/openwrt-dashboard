@@ -1,0 +1,53 @@
+#!/bin/sh
+# Common first-boot setup for VeloCloud Edge OpenWrt SNAPSHOT images
+# Configures flash/eMMC wear reduction, RAM-only logd, packet steering,
+# Chrony NTP ownership of UDP :123, weekly fstrim, and FTLC dashboard services.
+
+# 1. RAM-only ring-buffer logging (zero flash writes from logd)
+uci -q set system.@system[0].log_size='1024'
+uci -q set system.@system[0].log_type='circular'
+uci -q delete system.@system[0].log_file
+
+# 2. Disable BusyBox sysntpd so chronyd owns UDP :123 cleanly
+uci -q set system.ntp.enabled='0'
+uci -q set system.ntp.enable_server='0'
+uci -q commit system
+[ -x /etc/init.d/sysntpd ] && /etc/init.d/sysntpd disable 2>/dev/null || true
+
+# 3. Enable multi-core RPS/XPS packet steering
+uci -q set network.globals.packet_steering='1'
+uci -q commit network
+
+# 4. Enable irqbalance for multi-core Atom C2358 / C3958 IRQ distribution
+if uci -q get irqbalance.irqbalance >/dev/null 2>&1; then
+	uci -q set irqbalance.irqbalance.enabled='1'
+	uci -q commit irqbalance
+fi
+[ -x /etc/init.d/irqbalance ] && /etc/init.d/irqbalance enable 2>/dev/null || true
+
+# 5. Register firewall include hook for dashboard client control
+if ! uci -q get firewall.dashboard_clients >/dev/null 2>&1; then
+	uci -q set firewall.dashboard_clients='include'
+	uci -q set firewall.dashboard_clients.type='script'
+	uci -q set firewall.dashboard_clients.path='/etc/firewall.dashboard-clients'
+	uci -q set firewall.dashboard_clients.fw4_compatible='1'
+	uci -q commit firewall
+fi
+
+# 6. Enable Chrony + FTLC Dashboard services
+for svc in chronyd dashboard-gpsd dashboard-client-control dashboard-schedules; do
+	[ -x "/etc/init.d/$svc" ] && "/etc/init.d/$svc" enable 2>/dev/null || true
+done
+
+# 7. Schedule weekly fstrim /overlay for eMMC / SSD wear leveling (Sunday 04:15)
+mkdir -p /etc/crontabs
+touch /etc/crontabs/root
+if ! grep -q 'fstrim /overlay' /etc/crontabs/root 2>/dev/null; then
+	echo '15 4 * * 0 ([ -x /usr/sbin/fstrim ] && /usr/sbin/fstrim /overlay || /sbin/fstrim /overlay) >/dev/null 2>&1' >> /etc/crontabs/root
+fi
+[ -x /etc/init.d/cron ] && /etc/init.d/cron enable 2>/dev/null || true
+
+# 8. Apply sysctl flash saver immediately
+[ -f /etc/sysctl.d/99-flash-saver.conf ] && sysctl -p /etc/sysctl.d/99-flash-saver.conf >/dev/null 2>&1 || true
+
+exit 0

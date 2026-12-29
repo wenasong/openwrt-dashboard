@@ -1,0 +1,393 @@
+#!/bin/sh
+# edge-install-emmc — 1-Command Live-USB -> Internal eMMC / SSD / Flash Installer
+# Safely clones the running OpenWrt x86/64 image (MBR/BIOS or GPT/UEFI) from the
+# live USB boot disk onto internal storage, randomizes target disk/partition UUIDs,
+# expands rootfs/overlay to 100% of the target drive, and updates target GRUB PARTUUID.
+#
+# Usage:
+#   edge-install-emmc                       # Auto-detect internal target (prompts YES)
+#   edge-install-emmc --target /dev/mmcblk0 # Explicit target disk (prompts YES)
+#   edge-install-emmc --target /dev/mmcblk0 --yes
+#   edge-install-emmc --list                # Show detected live boot disk & candidates
+
+set -eu
+
+TARGET_DISK=""
+ASSUME_YES=0
+LIST_ONLY=0
+BOOT_MNT="/tmp/edge-install-boot.$$"
+
+die() {
+	echo "ERROR: $*" >&2
+	exit 1
+}
+
+cleanup() {
+	if [ -n "${LOOP_DEV:-}" ]; then
+		losetup -d "$LOOP_DEV" 2>/dev/null || true
+	fi
+	if mountpoint -q "$BOOT_MNT" 2>/dev/null; then
+		umount "$BOOT_MNT" 2>/dev/null || true
+	fi
+	rmdir "$BOOT_MNT" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+usage() {
+	cat <<'EOF'
+Usage: edge-install-emmc [--target /dev/<disk>] [--yes] [--list]
+
+Options:
+  --target <dev>  Target internal whole-disk block device (e.g. /dev/mmcblk0, /dev/sda)
+  --yes           Skip interactive confirmation prompt
+  --list          Print detected live boot disk and eligible internal target disks
+  -h, --help      Show this help
+EOF
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--target)
+			[ $# -ge 2 ] || die "--target requires a block device path"
+			TARGET_DISK="$2"
+			shift 2
+			;;
+		--yes|-y)
+			ASSUME_YES=1
+			shift
+			;;
+		--list)
+			LIST_ONLY=1
+			shift
+			;;
+		-h|--help)
+			usage
+			exit 0
+			;;
+		*)
+			die "Unknown argument: $1"
+			;;
+	esac
+done
+
+[ "$(id -u)" -eq 0 ] || die "Must be run as root"
+
+for req in lsblk blkid parted dd sync; do
+	command -v "$req" >/dev/null 2>&1 || die "Required tool '$req' not found"
+done
+
+# Helper: return partition device path for disk + partnum (handles mmcblk0p1 vs sda1)
+part_dev() {
+	_disk="$1"
+	_num="$2"
+	case "$_disk" in
+		*[0-9]) echo "${_disk}p${_num}" ;;
+		*)      echo "${_disk}${_num}" ;;
+	esac
+}
+
+# Helper: resolve whole parent disk from a partition device
+parent_disk_of() {
+	_part="$(readlink -f "$1" 2>/dev/null || echo "$1")"
+	_pk="$(lsblk -no PKNAME "$_part" 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+	if [ -n "$_pk" ] && [ -b "/dev/$_pk" ]; then
+		echo "/dev/$_pk"
+		return 0
+	fi
+	_base="$(basename "$_part")"
+	if [ -e "/sys/class/block/$_base/../dev" ]; then
+		_pbase="$(basename "$(readlink -f "/sys/class/block/$_base/..")")"
+		if [ -b "/dev/$_pbase" ]; then
+			echo "/dev/$_pbase"
+			return 0
+		fi
+	fi
+	return 1
+}
+
+# Helper: canonical major:minor device ID
+dev_id() {
+	_p="$(readlink -f "$1" 2>/dev/null || echo "$1")"
+	_b="$(basename "$_p")"
+	if [ -r "/sys/class/block/$_b/dev" ]; then
+		cat "/sys/class/block/$_b/dev"
+	else
+		stat -Lc '%t:%T' "$_p" 2>/dev/null || echo ""
+	fi
+}
+
+# 1. Detect the live boot partition & whole boot disk safely
+BOOT_PARTUUID=""
+BOOT_ROOT_PART=""
+BOOT_DISK=""
+
+CMDLINE_ROOT="$(awk '{for(i=1;i<=NF;i++) if($i ~ /^root=/) {sub(/^root=/,"",$i); print $i; exit}}' /proc/cmdline)"
+case "$CMDLINE_ROOT" in
+	PARTUUID=*)
+		BOOT_PARTUUID="${CMDLINE_ROOT#PARTUUID=}"
+		BOOT_ROOT_PART="$(blkid -t "PARTUUID=$BOOT_PARTUUID" -o device 2>/dev/null | head -n 1 || true)"
+		if [ -z "$BOOT_ROOT_PART" ]; then
+			BOOT_ROOT_PART="$(lsblk -nrpo PATH,PARTUUID 2>/dev/null | awk -v u="$BOOT_PARTUUID" 'tolower($2)==tolower(u){print $1; exit}')"
+		fi
+		;;
+	/dev/*)
+		BOOT_ROOT_PART="$CMDLINE_ROOT"
+		BOOT_PARTUUID="$(blkid -s PARTUUID -o value "$BOOT_ROOT_PART" 2>/dev/null || true)"
+		;;
+esac
+
+if [ -z "$BOOT_ROOT_PART" ] && command -v findmnt >/dev/null 2>&1; then
+	BOOT_ROOT_PART="$(findmnt -no SOURCE /rom 2>/dev/null || findmnt -no SOURCE /boot 2>/dev/null || true)"
+fi
+
+if [ -z "$BOOT_ROOT_PART" ]; then
+	BOOT_ROOT_PART="$(awk '$2=="/rom" && $1 ~ /^\/dev\// {print $1; exit}' /proc/mounts)"
+fi
+if [ -z "$BOOT_ROOT_PART" ]; then
+	BOOT_ROOT_PART="$(awk '$2=="/boot" && $1 ~ /^\/dev\// {print $1; exit}' /proc/mounts)"
+fi
+
+[ -n "$BOOT_ROOT_PART" ] && [ -b "$BOOT_ROOT_PART" ] || die "Could not determine live boot partition from /proc/cmdline or /proc/mounts"
+BOOT_DISK="$(parent_disk_of "$BOOT_ROOT_PART" || true)"
+[ -n "$BOOT_DISK" ] && [ -b "$BOOT_DISK" ] || die "Could not resolve parent whole disk for $BOOT_ROOT_PART"
+BOOT_DISK="$(readlink -f "$BOOT_DISK")"
+BOOT_DISK_ID="$(dev_id "$BOOT_DISK")"
+
+BOOT_P1="$(part_dev "$BOOT_DISK" 1)"
+BOOT_P2="$(part_dev "$BOOT_DISK" 2)"
+[ -b "$BOOT_P1" ] && [ -b "$BOOT_P2" ] || die "Expected partitions $BOOT_P1 and $BOOT_P2 on boot disk $BOOT_DISK"
+
+if [ -z "$BOOT_PARTUUID" ]; then
+	BOOT_PARTUUID="$(blkid -s PARTUUID -o value "$BOOT_P2" 2>/dev/null || true)"
+fi
+
+# 2. Discover candidate internal target drives (strictly excluding BOOT_DISK and pseudo-devices)
+detect_target() {
+	_emmc=""
+	_internal=""
+	_fallback=""
+
+	for _sys in /sys/block/*; do
+		[ -d "$_sys" ] || continue
+		_name="$(basename "$_sys")"
+		case "$_name" in
+			loop*|ram*|zram*|dm-*|md*|sr*|mtd*|nbd*|mmcblk*boot*|mmcblk*rpmb*) continue ;;
+		esac
+		_dev="/dev/$_name"
+		[ -b "$_dev" ] || continue
+		_dev="$(readlink -f "$_dev")"
+		[ "$(dev_id "$_dev")" != "$BOOT_DISK_ID" ] || continue
+
+		_sectors="$(cat "$_sys/size" 2>/dev/null || echo 0)"
+		# Require at least 256 MiB (524288 sectors)
+		[ "$_sectors" -ge 524288 ] || continue
+
+		_rm="$(cat "$_sys/removable" 2>/dev/null || echo 0)"
+		_tran="$(lsblk -dn -o TRAN "$_dev" 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+
+		if [ "$LIST_ONLY" -eq 1 ]; then
+			_sz="$(lsblk -dn -o SIZE "$_dev" 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+			_mod="$(lsblk -dn -o MODEL "$_dev" 2>/dev/null | head -n 1)"
+			printf "  candidate: %-14s size=%-8s tran=%-6s rm=%s model=%s\n" "$_dev" "${_sz:-?}" "${_tran:-?}" "$_rm" "${_mod:-unknown}" >&2
+		fi
+
+		case "$_name" in
+			mmcblk[0-9]*)
+				[ -z "$_emmc" ] && _emmc="$_dev"
+				;;
+			*)
+				if [ "$_rm" = "0" ] && [ "$_tran" != "usb" ]; then
+					[ -z "$_internal" ] && _internal="$_dev"
+				elif [ -z "$_fallback" ]; then
+					_fallback="$_dev"
+				fi
+				;;
+		esac
+	done
+
+	if [ -n "$_emmc" ]; then
+		echo "$_emmc"
+	elif [ -n "$_internal" ]; then
+		echo "$_internal"
+	elif [ -n "$_fallback" ]; then
+		echo "$_fallback"
+	fi
+}
+
+echo "Live boot disk : $BOOT_DISK (root=$BOOT_P2, PARTUUID=${BOOT_PARTUUID:-unknown})"
+if [ "$LIST_ONLY" -eq 1 ]; then
+	echo "Eligible internal target drives:"
+	_auto="$(detect_target || true)"
+	echo "Auto-selected  : ${_auto:-none}"
+	exit 0
+fi
+
+if [ -z "$TARGET_DISK" ]; then
+	TARGET_DISK="$(detect_target || true)"
+	[ -n "$TARGET_DISK" ] || die "No eligible internal target drive found (use --target /dev/... or --list)"
+fi
+
+TARGET_DISK="$(readlink -f "$TARGET_DISK" 2>/dev/null || echo "$TARGET_DISK")"
+[ -b "$TARGET_DISK" ] || die "Target device does not exist or is not a block device: $TARGET_DISK"
+
+TARGET_TYPE="$(lsblk -dn -o TYPE "$TARGET_DISK" 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+[ "$TARGET_TYPE" = "disk" ] || die "Target $TARGET_DISK must be a whole disk (detected TYPE='$TARGET_TYPE')"
+
+TARGET_DISK_ID="$(dev_id "$TARGET_DISK")"
+[ -n "$TARGET_DISK_ID" ] && [ "$TARGET_DISK_ID" != "$BOOT_DISK_ID" ] || \
+	die "REFUSING to overwrite the live running boot disk ($BOOT_DISK == $TARGET_DISK)!"
+
+# Determine partition table type (gpt vs dos) and exact clone size
+PTTYPE="$(blkid -s PTTYPE -o value "$BOOT_DISK" 2>/dev/null || true)"
+if [ -z "$PTTYPE" ]; then
+	if parted -ms "$BOOT_DISK" print 2>/dev/null | grep -q ':gpt:'; then
+		PTTYPE="gpt"
+	else
+		PTTYPE="dos"
+	fi
+fi
+
+P2_BASE="$(basename "$(readlink -f "$BOOT_P2")")"
+P2_START="$(cat "/sys/class/block/$P2_BASE/start")"
+P2_SIZE="$(cat "/sys/class/block/$P2_BASE/size")"
+CLONE_END_SECTORS=$((P2_START + P2_SIZE))
+# Round up to MiB (2048 sectors/MiB) plus 2 MiB safety margin for trailing headers
+COPY_MB=$(( (CLONE_END_SECTORS + 2047) / 2048 + 2 ))
+
+TARGET_BASE="$(basename "$TARGET_DISK")"
+TARGET_SECTORS="$(cat "/sys/block/$TARGET_BASE/size")"
+TARGET_MB=$((TARGET_SECTORS / 2048))
+[ "$TARGET_MB" -gt "$COPY_MB" ] || die "Target $TARGET_DISK (${TARGET_MB} MiB) is smaller than live image (${COPY_MB} MiB)"
+
+TARGET_SIZE_H="$(lsblk -dn -o SIZE "$TARGET_DISK" 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+TARGET_MODEL="$(lsblk -dn -o MODEL "$TARGET_DISK" 2>/dev/null | head -n 1)"
+
+echo "Target disk    : $TARGET_DISK (${TARGET_SIZE_H:-${TARGET_MB}M}, ${TARGET_MODEL:-internal}, table=$PTTYPE)"
+echo "Clone payload  : ${COPY_MB} MiB -> will auto-expand rootfs/overlay to 100% of $TARGET_DISK"
+
+if [ "$ASSUME_YES" -ne 1 ]; then
+	echo ""
+	echo "WARNING: ALL DATA ON $TARGET_DISK WILL BE PERMANENTLY ERASED!"
+	printf "Type YES to continue: "
+	read -r CONFIRM
+	[ "$CONFIRM" = "YES" ] || die "Aborted by user."
+fi
+
+# 3. Unmount any existing partitions on TARGET_DISK
+for _mp in $(awk -v d="$TARGET_DISK" '$1 ~ "^"d {print $2}' /proc/mounts); do
+	umount -f "$_mp" 2>/dev/null || umount -l "$_mp" 2>/dev/null || true
+done
+
+# Flush live overlay writes before cloning
+sync
+
+# 4. Clone MBR/GPT + Boot Partition + RootFS Partition to TARGET_DISK
+echo "==> [1/5] Cloning ${COPY_MB} MiB from $BOOT_DISK -> $TARGET_DISK ..."
+dd if="$BOOT_DISK" of="$TARGET_DISK" bs=1M count="$COPY_MB" conv=fsync
+sync
+
+# 5. Repair partition table, assign unique disk/partition UUIDs, and expand p2 to 100%
+echo "==> [2/5] Updating $PTTYPE table, assigning unique PARTUUID, and expanding partition 2 ..."
+if [ "$PTTYPE" = "gpt" ]; then
+	if command -v sgdisk >/dev/null 2>&1; then
+		sgdisk -e "$TARGET_DISK" >/dev/null
+		sgdisk -G "$TARGET_DISK" >/dev/null
+	fi
+	parted -s -f "$TARGET_DISK" resizepart 2 100%
+else
+	NEW_SIG="$(dd if=/dev/urandom bs=4 count=1 2>/dev/null | hexdump -v -e '1/4 "%08x"')"
+	if command -v sfdisk >/dev/null 2>&1 && [ -n "$NEW_SIG" ]; then
+		sfdisk --disk-id "$TARGET_DISK" "0x$NEW_SIG" >/dev/null
+	fi
+	parted -s -f "$TARGET_DISK" resizepart 2 100%
+fi
+
+partprobe "$TARGET_DISK" 2>/dev/null || partx -u "$TARGET_DISK" 2>/dev/null || true
+sleep 2
+
+TARGET_P1="$(part_dev "$TARGET_DISK" 1)"
+TARGET_P2="$(part_dev "$TARGET_DISK" 2)"
+[ -b "$TARGET_P1" ] && [ -b "$TARGET_P2" ] || die "Target partitions $TARGET_P1 / $TARGET_P2 did not appear after resizepart"
+
+NEW_PARTUUID="$(blkid -s PARTUUID -o value "$TARGET_P2" 2>/dev/null || true)"
+if [ -z "$NEW_PARTUUID" ]; then
+	NEW_PARTUUID="$(lsblk -no PARTUUID "$TARGET_P2" 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+fi
+[ -n "$NEW_PARTUUID" ] || die "Failed to read new PARTUUID for $TARGET_P2"
+echo "    New target root PARTUUID: $NEW_PARTUUID"
+
+# 6. Expand overlay/rootfs filesystem inside TARGET_P2 to fill 100% of the expanded partition
+echo "==> [3/5] Expanding target rootfs/overlay filesystem on $TARGET_P2 ..."
+P2_FSTYPE="$(blkid -s TYPE -o value "$TARGET_P2" 2>/dev/null || true)"
+if [ "$P2_FSTYPE" = "ext4" ] || [ "$P2_FSTYPE" = "ext2" ] || [ "$P2_FSTYPE" = "ext3" ]; then
+	e2fsck -fy "$TARGET_P2" || true
+	resize2fs "$TARGET_P2"
+elif [ "$P2_FSTYPE" = "squashfs" ]; then
+	# Locate rootfs_data offset from live loop0 (or fallback to squashfs header size)
+	OVERLAY_OFF=""
+	if [ -r /sys/block/loop0/loop/offset ]; then
+		OVERLAY_OFF="$(cat /sys/block/loop0/loop/offset 2>/dev/null || true)"
+	fi
+	if [ -n "$OVERLAY_OFF" ] && [ "$OVERLAY_OFF" -gt 0 ] && command -v losetup >/dev/null 2>&1; then
+		LOOP_DEV="$(losetup -f --show -o "$OVERLAY_OFF" "$TARGET_P2")"
+		OV_FSTYPE="$(blkid -s TYPE -o value "$LOOP_DEV" 2>/dev/null || true)"
+		echo "    Detected squashfs + ${OV_FSTYPE:-unformatted} overlay at offset $OVERLAY_OFF bytes"
+		case "$OV_FSTYPE" in
+			ext4|ext3|ext2)
+				e2fsck -fy "$LOOP_DEV" || true
+				resize2fs "$LOOP_DEV"
+				;;
+			f2fs)
+				if command -v fsck.f2fs >/dev/null 2>&1; then
+					fsck.f2fs -f "$LOOP_DEV" || true
+				fi
+				if command -v resize.f2fs >/dev/null 2>&1; then
+					resize.f2fs "$LOOP_DEV"
+				else
+					echo "    Note: resize.f2fs not installed; overlay remains functional at current size."
+				fi
+				;;
+			*)
+				echo "    Overlay will auto-format to full partition size on first boot from $TARGET_DISK."
+				;;
+		esac
+		losetup -d "$LOOP_DEV"
+		LOOP_DEV=""
+	else
+		echo "    Note: squashfs overlay will auto-expand on first boot from $TARGET_DISK."
+	fi
+else
+	echo "    Note: partition 2 type '${P2_FSTYPE:-unknown}'; skipping offline filesystem resize."
+fi
+
+# 7. Patch /boot/grub/grub.cfg on TARGET_P1 with the new PARTUUID
+echo "==> [4/5] Updating target /boot/grub/grub.cfg with PARTUUID=$NEW_PARTUUID ..."
+mkdir -p "$BOOT_MNT"
+mount "$TARGET_P1" "$BOOT_MNT"
+GRUB_CFG="$BOOT_MNT/boot/grub/grub.cfg"
+[ -f "$GRUB_CFG" ] || die "GRUB config not found on $TARGET_P1 ($GRUB_CFG)"
+
+sed -i "s/root=PARTUUID=[^[:space:]]*/root=PARTUUID=${NEW_PARTUUID}/g" "$GRUB_CFG"
+grep -q "root=PARTUUID=${NEW_PARTUUID}" "$GRUB_CFG" || die "Failed to verify updated PARTUUID in $GRUB_CFG"
+
+echo "    Verified target grub.cfg:"
+sed 's/^/      /' "$GRUB_CFG"
+
+sync
+umount "$BOOT_MNT"
+rmdir "$BOOT_MNT" 2>/dev/null || true
+
+# 8. Final flush
+echo "==> [5/5] Syncing buffers..."
+sync
+
+echo ""
+echo "====================================================================="
+echo " SUCCESS: OpenWrt installed to $TARGET_DISK!"
+echo "   Boot partition : $TARGET_P1"
+echo "   Root partition : $TARGET_P2 (PARTUUID=$NEW_PARTUUID)"
+echo " Next steps:"
+echo "   1. Run 'poweroff'"
+echo "   2. Unplug the Live USB stick"
+echo "   3. Power on — the appliance will boot directly from $TARGET_DISK."
+echo "====================================================================="

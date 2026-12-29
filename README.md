@@ -233,6 +233,40 @@ Sign in using your OpenWrt **`root`** credentials (empty password is supported o
 
 ---
 
+## 💿 Prebuilt USB Images (Edge 510 & Edge 680)
+
+Ready-to-boot **OpenWrt `x86/64` SNAPSHOT (`r39880-7ae9c34e66`, Kernel `6.18.68`)** USB images built with [`firmware-builder/build-images.sh`](firmware-builder/build-images.sh) — pre-loaded with the full SPA, all **5 FTLC `0.5.4` Atom-safe C23 binaries** (`0` AVX/FMA/BMI2), `mwan3` (`smart_balance`), `chrony` Stratum-1-ready NTP, flash/eMMC wear saver (`noatime,nodiratime,commit=300`, `ro /boot`, RAM `logd`, weekly `fstrim`), board watchdog disable, and the 1-command internal storage installer (`edge-install-emmc`):
+
+| Target Appliance | Boot / Console | Image Download | Size | SHA-256 |
+| :--- | :--- | :--- | ---: | :--- |
+| **VeloCloud Edge 510** | Legacy BIOS MBR · `ttyS1` (`115200n8`) | [`openwrt-velocloud-edge510-x86-64-usb-combined.img.gz`](https://github.com/wenasong/openwrt-dashboard/raw/main/firmware-builder/images/openwrt-velocloud-edge510-x86-64-usb-combined.img.gz) | `26.24 MB` | `545345d573530642fa61eee17088440de4893fc027258410965e7ba4c64912b5` |
+| **VeloCloud Edge 680 / VEP1485** | Native UEFI GPT · `ttyS0` (`115200n8`) | [`openwrt-velocloud-edge680-x86-64-usb-combined-efi.img.gz`](https://github.com/wenasong/openwrt-dashboard/raw/main/firmware-builder/images/openwrt-velocloud-edge680-x86-64-usb-combined-efi.img.gz) | `18.35 MB` | `27473cf1e5c9544bb4addb946c36a3289c5a61594e8cff2ae99ec0ceaa99a3ca` |
+
+Checksums manifest: [`firmware-builder/images/SHA256SUMS`](firmware-builder/images/SHA256SUMS)
+
+### Flash to USB & Install to Internal eMMC / Flash
+1. **Flash USB stick** — On Windows use **[Rufus](https://rufus.ie/)** (DD mode, accepts `.img.gz` directly), or on Linux/macOS:
+   ```bash
+   gzip -dc openwrt-velocloud-edge510-x86-64-usb-combined.img.gz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+   ```
+   *(On Edge 680 / VEP1485, keep BIOS set to **UEFI only** with CSM disabled.)*
+2. **Boot live from USB** — Watchdog disable (`i2c-ismt` PIC `0x24` on Edge 510; WDT `0x22` + CPLD `0x31` + SFP+ TX enable on Edge 680), `acpi_enforce_resources=lax`, and the flash wear saver run automatically on first boot.
+3. **Clone Live USB -> Internal eMMC / SSD (1 command)** — SSH into the running USB system and run:
+   ```sh
+   # Auto-detect internal eMMC (/dev/mmcblk0) or internal SSD/flash (excludes live boot USB):
+   edge-install-emmc
+   # Or target explicitly non-interactively:
+   edge-install-emmc --target /dev/mmcblk0 --yes
+   ```
+   `edge-install-emmc` clones boot + rootfs partitions, expands the overlay partition to 100% of internal storage, updates target `/boot/grub/grub.cfg` `PARTUUID`, and refuses to overwrite the running USB stick. Remove the USB drive and reboot.
+
+### Rebuild Images Locally
+```bash
+bash firmware-builder/build-images.sh
+```
+
+---
+
 ## 🧪 Reference Tested Hardware
 
 The dashboard runs on **any** supported OpenWrt device with no hardware-specific code edits. Below is an example reference configuration used during continuous end-to-end validation (shown in the screenshots and benchmarks above):

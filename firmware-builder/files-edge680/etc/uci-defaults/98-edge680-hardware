@@ -1,0 +1,47 @@
+#!/bin/sh
+# VeloCloud Edge 680 / Edge 680N (Dell EMC VEP1485) first-boot hardware initialization
+
+# Set sensible board hostname if still default OpenWrt
+CUR_HOST="$(uci -q get system.@system[0].hostname || true)"
+if [ -z "$CUR_HOST" ] || [ "$CUR_HOST" = "OpenWrt" ]; then
+	uci -q set system.@system[0].hostname='Edge680'
+	uci -q commit system
+fi
+
+# Ensure baked i2c-ismt.ko is preserved across sysupgrade
+KVER="$(uname -r)"
+KMOD_PATH="/lib/modules/${KVER}/i2c-ismt.ko"
+if [ -f "$KMOD_PATH" ]; then
+	grep -qxF "$KMOD_PATH" /etc/sysupgrade.conf 2>/dev/null || echo "$KMOD_PATH" >> /etc/sysupgrade.conf
+fi
+
+# Immediately load i2c-ismt, disable Edge 680 watchdog (0x22 + CPLD 0x31), and enable SFP+ TX
+modprobe i2c-ismt 2>/dev/null || true
+ISMT="$(i2cdetect -l 2>/dev/null | awk '/iSMT/{gsub("i2c-","",$1); print $1; exit}')"
+if [ -n "$ISMT" ]; then
+	if i2cget -y "$ISMT" 0x22 0x00 >/dev/null 2>&1; then
+		i2cset -y "$ISMT" 0x22 0x00 0x00 b 2>/dev/null || true
+	fi
+	CPLD_WDT="$(i2cget -y "$ISMT" 0x31 0x0d 2>/dev/null || true)"
+	case "$CPLD_WDT" in
+		0x[0-9a-fA-F]*)
+			if [ $((CPLD_WDT & 0x08)) -ne 0 ]; then
+				NEW_WDT="$(printf '0x%02x' $((CPLD_WDT & 0xf7)))"
+				i2cset -y "$ISMT" 0x31 0x0d "$NEW_WDT" b 2>/dev/null || true
+			fi
+			;;
+	esac
+	for REG in 0x10 0x11; do
+		SFP_VAL="$(i2cget -y "$ISMT" 0x31 "$REG" 2>/dev/null || true)"
+		case "$SFP_VAL" in
+			0x[0-9a-fA-F]*)
+				if [ $((SFP_VAL & 0x80)) -ne 0 ]; then
+					NEW_SFP="$(printf '0x%02x' $((SFP_VAL & 0x7f)))"
+					i2cset -y "$ISMT" 0x31 "$REG" "$NEW_SFP" b 2>/dev/null || true
+				fi
+				;;
+		esac
+	done
+fi
+
+exit 0

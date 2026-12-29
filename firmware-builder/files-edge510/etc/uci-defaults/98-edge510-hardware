@@ -1,0 +1,31 @@
+#!/bin/sh
+# VeloCloud Edge 510 first-boot hardware initialization
+
+# Set sensible board hostname if still default OpenWrt
+CUR_HOST="$(uci -q get system.@system[0].hostname || true)"
+if [ -z "$CUR_HOST" ] || [ "$CUR_HOST" = "OpenWrt" ]; then
+	uci -q set system.@system[0].hostname='Edge510'
+	uci -q commit system
+fi
+
+# Ensure baked i2c-ismt.ko is preserved across sysupgrade
+KVER="$(uname -r)"
+KMOD_PATH="/lib/modules/${KVER}/i2c-ismt.ko"
+if [ -f "$KMOD_PATH" ]; then
+	grep -qxF "$KMOD_PATH" /etc/sysupgrade.conf 2>/dev/null || echo "$KMOD_PATH" >> /etc/sysupgrade.conf
+fi
+
+# Immediately load i2c-ismt, disable PIC 0x24 watchdog, and power on internal M.2 LTE slot
+modprobe i2c-ismt 2>/dev/null || true
+ISMT="$(i2cdetect -l 2>/dev/null | awk '/iSMT/{gsub("i2c-","",$1); print $1; exit}')"
+if [ -n "$ISMT" ]; then
+	if i2cget -y "$ISMT" 0x24 0x00 >/dev/null 2>&1; then
+		i2cset -y "$ISMT" 0x24 0x00 0x00 2>/dev/null || true
+		i2cset -y "$ISMT" 0x24 0x01 0x00 2>/dev/null || true
+	fi
+	if i2cget -y "$ISMT" 0x74 0x03 >/dev/null 2>&1; then
+		i2cset -y "$ISMT" 0x74 3 0x9f 2>/dev/null || true
+	fi
+fi
+
+exit 0
