@@ -528,7 +528,7 @@ export function buildTopologyGraph(
     // filter === 'online'
     if (dev.kind === 'server') return dev.server.status !== 'offline'
     if (dev.kind === 'camera') return dev.camera.status === 'online'
-    return dev.client.active
+    return Boolean(dev.client.active || dev.client.online)
   }
 
   const allPlaced: PlacedDevice[] = [
@@ -540,6 +540,9 @@ export function buildTopologyGraph(
   // Partition downstream devices into: physical LAN port buckets, Wi-Fi band buckets, and unmapped LAN
   const portBuckets = new Map<number, PlacedDevice[]>()
   for (const p of lanPorts) portBuckets.set(p.id, [])
+
+  const connectedLanPorts = lanPorts.filter((p) => p.connected)
+  const soleActiveLanPort = connectedLanPorts.length === 1 ? connectedLanPorts[0] : undefined
 
   const wifiBuckets = new Map<'6G' | '5G' | '2.4G' | 'Wi-Fi', PlacedDevice[]>([
     ['6G', []],
@@ -564,8 +567,33 @@ export function buildTopologyGraph(
       matchedPort = lanPortByLabel.get(client.portLabel.toUpperCase())
     }
 
-    if (matchedPort) {
+    // Only bind directly to a physical port when that port currently has link UP
+    if (matchedPort && matchedPort.connected) {
       portBuckets.get(matchedPort.id)!.push(dev)
+      continue
+    }
+
+    if (dev.kind === 'client') {
+      const isLiveClient = Boolean(dev.client.active || dev.client.online)
+      // Drop offline/idle unmapped leases from live Topology (remain visible in Network & Clients)
+      if (!isLiveClient) {
+        continue
+      }
+      // Single-active-LAN-port fallback for live wired clients whose FDB entry aged out
+      if (soleActiveLanPort) {
+        portBuckets.get(soleActiveLanPort.id)!.push(dev)
+      } else {
+        // Keep br-lan fallback only when 2+ LAN ports are UP and port ownership is ambiguous
+        unmappedDevices.push(dev)
+      }
+      continue
+    }
+
+    // Registered servers & cameras: place live unmapped infra on sole active LAN port when available
+    const isInfraOnline =
+      dev.kind === 'server' ? dev.server.status !== 'offline' : dev.camera.status === 'online'
+    if (isInfraOnline && soleActiveLanPort) {
+      portBuckets.get(soleActiveLanPort.id)!.push(dev)
     } else {
       unmappedDevices.push(dev)
     }
@@ -659,7 +687,8 @@ export function buildTopologyGraph(
     edgeRateLabel?: string,
     edgeTrafficBps?: number
   ): TreeItem => {
-    const status: TopologyNodeStatus = client.active ? 'online' : 'idle'
+    const isLive = Boolean(client.active || client.online)
+    const status: TopologyNodeStatus = isLive ? 'online' : 'idle'
     const displayName = getClientDisplayName(client)
     const isStaticClient = Boolean(
       client.isStatic ||
@@ -1718,7 +1747,7 @@ export function buildTopologyGraph(
     totalServers: servers.length,
     onlineCameras: cameras.filter((c) => c.status === 'online').length,
     totalCameras: cameras.length,
-    activeClients: clients.filter((c) => c.active).length,
+    activeClients: clients.filter((c) => Boolean(c.active || c.online)).length,
     totalClients: clients.length,
     untrustedClients: clients.filter((c) => c.trusted === false).length,
   }

@@ -14,17 +14,26 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef AF_NETLINK
+#define AF_NETLINK 16
+#endif
+#ifndef NETLINK_ROUTE
+#define NETLINK_ROUTE 0
+#endif
 
 #define CPU_STATE_FILE      "/tmp/dashboard-cpu.json"
 #define NET_STATE_FILE      "/tmp/dashboard-net.json"
@@ -1969,7 +1978,210 @@ static bool is_valid_unicast_ipv4(const char *ip) {
     return true;
 }
 
+/* Linux RTNETLINK ABI structs for zero-fork RTM_GETNEIGH (accurate NUD reachability) */
+typedef struct {
+    uint16_t nl_family;
+    uint16_t nl_pad;
+    uint32_t nl_pid;
+    uint32_t nl_groups;
+} tel_sockaddr_nl_t;
+
+typedef struct {
+    uint32_t nlmsg_len;
+    uint16_t nlmsg_type;
+    uint16_t nlmsg_flags;
+    uint32_t nlmsg_seq;
+    uint32_t nlmsg_pid;
+} tel_nlmsghdr_t;
+
+typedef struct {
+    uint8_t  ndm_family;
+    uint8_t  ndm_pad1;
+    uint16_t ndm_pad2;
+    int32_t  ndm_ifindex;
+    uint16_t ndm_state;
+    uint8_t  ndm_flags;
+    uint8_t  ndm_type;
+} tel_ndmsg_t;
+
+typedef struct {
+    uint16_t rta_len;
+    uint16_t rta_type;
+} tel_rtattr_t;
+
+typedef struct {
+    int32_t ifindex;
+    char    name[48];
+} IfIndexMap;
+
+static int load_ifindex_map(IfIndexMap *map, int max_items) {
+    int cnt = 0;
+    DIR *d = opendir("/sys/class/net");
+    if (!d) return 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && cnt < max_items) {
+        if (de->d_name[0] == '.') continue;
+        char path[128], buf[32];
+        snprintf(path, sizeof(path), "/sys/class/net/%s/ifindex", de->d_name);
+        if (read_file_buf(path, buf, sizeof(buf)) <= 0) continue;
+        int64_t idx = 0;
+        if (parse_i64_str(buf, &idx) && idx > 0) {
+            map[cnt].ifindex = (int32_t)idx;
+            snprintf(map[cnt].name, sizeof(map[cnt].name), "%s", de->d_name);
+            cnt++;
+        }
+    }
+    closedir(d);
+    return cnt;
+}
+
+static const char *lookup_ifindex_name(const IfIndexMap *map, int cnt, int32_t idx) {
+    for (int i = 0; i < cnt; i++) {
+        if (map[i].ifindex == idx) return map[i].name;
+    }
+    return "";
+}
+
+static const char *nud_state_name(uint16_t st) {
+    if (st & 0x02U) return "REACHABLE";
+    if (st & 0x08U) return "DELAY";
+    if (st & 0x10U) return "PROBE";
+    if (st & 0x80U) return "PERMANENT";
+    if (st & 0x04U) return "STALE";
+    if (st & 0x20U) return "FAILED";
+    if (st & 0x01U) return "INCOMPLETE";
+    if (st & 0x40U) return "NOARP";
+    return "UNKNOWN";
+}
+
+static bool emit_arp_via_netlink(Buf *b) {
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (fd < 0) return false;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+
+    tel_sockaddr_nl_t sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nl_family = AF_NETLINK;
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        close(fd);
+        return false;
+    }
+
+    struct {
+        tel_nlmsghdr_t nh;
+        tel_ndmsg_t    ndm;
+    } req;
+    memset(&req, 0, sizeof(req));
+    req.nh.nlmsg_len = sizeof(req);
+    req.nh.nlmsg_type = 30;      /* RTM_GETNEIGH */
+    req.nh.nlmsg_flags = 0x0301; /* NLM_F_REQUEST | NLM_F_DUMP */
+    req.nh.nlmsg_seq = 1;
+    req.ndm.ndm_family = 2;      /* AF_INET */
+
+    tel_sockaddr_nl_t kdst;
+    memset(&kdst, 0, sizeof(kdst));
+    kdst.nl_family = AF_NETLINK;
+    if (sendto(fd, &req, sizeof(req), 0, (struct sockaddr *)&kdst, sizeof(kdst)) != (ssize_t)sizeof(req)) {
+        close(fd);
+        return false;
+    }
+
+    IfIndexMap ifmap[64];
+    int ifcnt = load_ifindex_map(ifmap, 64);
+
+    buf_putc(b, '[');
+    int emitted = 0;
+    bool done = false;
+    uint8_t rbuf[16384];
+
+    for (int iter = 0; iter < 32 && !done; iter++) {
+        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+        int pr = poll(&pfd, 1, 200);
+        if (pr <= 0) {
+            if (pr < 0 && errno == EINTR) continue;
+            break;
+        }
+        ssize_t rlen = recv(fd, rbuf, sizeof(rbuf), 0);
+        if (rlen <= 0) {
+            if (rlen < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            break;
+        }
+        size_t off = 0;
+        while (off + sizeof(tel_nlmsghdr_t) <= (size_t)rlen) {
+            tel_nlmsghdr_t nh;
+            memcpy(&nh, rbuf + off, sizeof(nh));
+            if (nh.nlmsg_len < sizeof(tel_nlmsghdr_t) || off + nh.nlmsg_len > (size_t)rlen) break;
+            if (nh.nlmsg_type == 3) { /* NLMSG_DONE */
+                done = true;
+                break;
+            }
+            if (nh.nlmsg_type == 2) { /* NLMSG_ERROR */
+                done = true;
+                break;
+            }
+            if (nh.nlmsg_type == 28 && nh.nlmsg_len >= sizeof(tel_nlmsghdr_t) + sizeof(tel_ndmsg_t)) { /* RTM_NEWNEIGH */
+                tel_ndmsg_t ndm;
+                memcpy(&ndm, rbuf + off + sizeof(tel_nlmsghdr_t), sizeof(ndm));
+                if (ndm.ndm_family == 2) {
+                    const char *dev = lookup_ifindex_name(ifmap, ifcnt, ndm.ndm_ifindex);
+                    char ip[24] = "", mac[18] = "";
+                    size_t aoff = off + sizeof(tel_nlmsghdr_t) + sizeof(tel_ndmsg_t);
+                    size_t aend = off + nh.nlmsg_len;
+                    while (aoff + sizeof(tel_rtattr_t) <= aend) {
+                        tel_rtattr_t rta;
+                        memcpy(&rta, rbuf + aoff, sizeof(rta));
+                        if (rta.rta_len < sizeof(tel_rtattr_t) || aoff + rta.rta_len > aend) break;
+                        const uint8_t *v = rbuf + aoff + sizeof(tel_rtattr_t);
+                        size_t vlen = (size_t)(rta.rta_len - sizeof(tel_rtattr_t));
+                        if (rta.rta_type == 1 && vlen == 4) { /* NDA_DST */
+                            snprintf(ip, sizeof(ip), "%u.%u.%u.%u", v[0], v[1], v[2], v[3]);
+                        } else if (rta.rta_type == 2 && vlen == 6) { /* NDA_LLADDR */
+                            snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                                     v[0], v[1], v[2], v[3], v[4], v[5]);
+                        }
+                        size_t step = (size_t)((rta.rta_len + 3U) & ~3U);
+                        if (step == 0) break;
+                        aoff += step;
+                    }
+                    bool reachable = (ndm.ndm_state & (0x02U | 0x08U | 0x10U | 0x80U)) != 0;
+                    const char *st_name = nud_state_name(ndm.ndm_state);
+                    const char *flags_str = (reachable || (ndm.ndm_state & 0x04U)) ? "0x2" : "0x0";
+                    if (dev[0] && ip[0] && is_valid_unicast_ipv4(ip) &&
+                        mac[0] && strcmp(mac, "00:00:00:00:00:00") != 0 &&
+                        !(ndm.ndm_state & (0x20U | 0x01U | 0x40U))) {
+                        if (emitted > 0) buf_putc(b, ',');
+                        buf_puts(b, "{\"ip\":");
+                        buf_put_json_str(b, ip);
+                        buf_puts(b, ",\"mac\":");
+                        buf_put_json_str(b, mac);
+                        buf_puts(b, ",\"device\":");
+                        buf_put_json_str(b, dev);
+                        buf_puts(b, ",\"flags\":");
+                        buf_put_json_str(b, flags_str);
+                        buf_puts(b, ",\"state\":");
+                        buf_put_json_str(b, st_name);
+                        buf_puts(b, ",\"reachable\":");
+                        buf_puts(b, reachable ? "true" : "false");
+                        buf_putc(b, '}');
+                        emitted++;
+                    }
+                }
+            }
+            size_t step = (size_t)((nh.nlmsg_len + 3U) & ~3U);
+            if (step == 0) break;
+            off += step;
+        }
+    }
+
+    close(fd);
+    buf_putc(b, ']');
+    return true;
+}
+
 static void emit_arp_json(Buf *b) {
+    if (emit_arp_via_netlink(b)) return;
+
     buf_putc(b, '[');
     char *raw = read_file_alloc("/proc/net/arp", 131072, NULL);
     int emitted = 0;
@@ -2001,6 +2213,7 @@ static void emit_arp_json(Buf *b) {
                 buf_put_json_str(b, dev);
                 buf_puts(b, ",\"flags\":");
                 buf_put_json_str(b, flags);
+                buf_puts(b, ",\"state\":\"REACHABLE\",\"reachable\":true");
                 buf_putc(b, '}');
                 emitted++;
             }
@@ -2302,9 +2515,9 @@ typedef struct {
     int port_id;
     uint16_t port_no;
     bool is_wireless;
+    bool link_up;
     char device[48];
     char label[48];
-    char _pad[1];
 } BridgeMember;
 
 typedef struct {
@@ -2357,6 +2570,14 @@ static void emit_bridge_fdb_json(Buf *b) {
             snprintf(m->device, sizeof(m->device), "%s", de->d_name);
             m->port_no = (uint16_t)pno;
             m->is_wireless = is_wireless_bridge_dev(de->d_name);
+
+            char cpath[160], cbuf[16];
+            snprintf(cpath, sizeof(cpath), "/sys/class/net/%s/carrier", de->d_name);
+            if (read_file_buf(cpath, cbuf, sizeof(cbuf)) > 0) {
+                m->link_up = (strcmp(trim_inplace(cbuf), "1") == 0);
+            } else {
+                m->link_up = true; /* fallback if carrier sysfs unavailable */
+            }
 
             if (strncmp(de->d_name, "eth", 3) == 0 && isdigit((unsigned char)de->d_name[3])) {
                 uint64_t n = 0;
@@ -2415,7 +2636,7 @@ static void emit_bridge_fdb_json(Buf *b) {
                     for (int j = 0; j < mcnt; j++) {
                         if (members[j].port_no == pno) { bm = &members[j]; break; }
                     }
-                    if (!bm || bm->is_wireless) continue;
+                    if (!bm || bm->is_wireless || !bm->link_up) continue;
 
                     bool dup = false;
                     for (int s = 0; s < emitted; s++) {

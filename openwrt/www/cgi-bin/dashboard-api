@@ -61,6 +61,8 @@ local CFG = {
 	WAN_SOURCES_FILE = "/tmp/dashboard-wan-sources.json",
 	WAN_SOURCES_TTL = 90,
 	NEIGHBORS_FILE = "/tmp/dashboard-neighbors.json",
+	FDB_HISTORY_FILE = "/tmp/dashboard-fdb-history.json",
+	FDB_HISTORY_TTL = 900,
 }
 
 local function init_rng()
@@ -1899,7 +1901,7 @@ local function dev_to_port_info(dev)
 	return nil, dev
 end
 
-local function read_clients(static_by_mac, native, wifi_status, force)
+local function read_clients(static_by_mac, native, wifi_status, force, switch_ports)
 	if not static_by_mac then
 		_, static_by_mac = DHCP.read_hosts()
 	end
@@ -1908,6 +1910,61 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 	local by_mac = {}
 	local order = {}
 	local now = os.time()
+
+	-- Index currently UP physical switch ports so we never bind to an unplugged/Down port
+	local up_ports_by_id, up_ports_by_dev = {}, {}
+	local has_port_info = (type(switch_ports) == "table" and #switch_ports > 0)
+	if has_port_info then
+		for _, sp in ipairs(switch_ports) do
+			if type(sp) == "table" and sp.connected == true and sp.enabled ~= false then
+				if tonumber(sp.id) then up_ports_by_id[tonumber(sp.id)] = true end
+				if type(sp.device) == "string" and sp.device ~= "" then up_ports_by_dev[sp.device] = true end
+			end
+		end
+	end
+	local function is_port_up(port_num, dev_name)
+		if not has_port_info then return true end
+		if port_num and up_ports_by_id[port_num] then return true end
+		if dev_name and dev_name ~= "" and up_ports_by_dev[dev_name] then return true end
+		return false
+	end
+
+	-- Filter live bridgeFdb to UP ports and maintain 15-min last-known-port history
+	local fdb_by_mac = {}
+	if type(native) == "table" and type(native.bridgeFdb) == "table" then
+		for fmac, entry in pairs(native.bridgeFdb) do
+			if type(entry) == "table" then
+				local fp = tonumber(entry.port)
+				local fdev = type(entry.device) == "string" and entry.device or ""
+				if is_port_up(fp, fdev) then
+					fdb_by_mac[normalize_mac_key(fmac)] = entry
+				end
+			end
+		end
+	end
+
+	local raw_hist = read_json(CFG.FDB_HISTORY_FILE)
+	local fdb_hist = {}
+	if type(raw_hist) == "table" then
+		for k, v in pairs(raw_hist) do
+			if type(v) == "table" and (now - (tonumber(v.seenAt) or 0)) <= CFG.FDB_HISTORY_TTL then
+				fdb_hist[k] = v
+			end
+		end
+	end
+	local hist_updated = false
+	for k, entry in pairs(fdb_by_mac) do
+		local fp = tonumber(entry.port)
+		local flbl = type(entry.label) == "string" and entry.label or ""
+		local fdev = type(entry.device) == "string" and entry.device or ""
+		if fp and is_port_up(fp, fdev) then
+			fdb_hist[k] = { port = fp, portLabel = flbl, device = fdev, seenAt = now }
+			hist_updated = true
+		end
+	end
+	if hist_updated or (type(raw_hist) == "table" and next(fdb_hist) ~= nil) then
+		write_file(CFG.FDB_HISTORY_FILE, cjson.encode(fdb_hist))
+	end
 
 	if type(native) == "table" and type(native.dhcpLeases) == "table" then
 		for _, lease in ipairs(native.dhcpLeases) do
@@ -1931,8 +1988,8 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 						isStatic = false,
 						leaseType = "dhcp",
 						discoveryProto = has_dhcp_host and "DHCP" or nil,
-						online = true,
-						active = true,
+						online = false,
+						active = false,
 					}
 					order[#order + 1] = key
 				end
@@ -1961,8 +2018,8 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 						isStatic = false,
 						leaseType = "dhcp",
 						discoveryProto = has_dhcp_host and "DHCP" or nil,
-						online = true,
-						active = true,
+						online = false,
+						active = false,
 					}
 					order[#order + 1] = key
 				end
@@ -2036,7 +2093,7 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 	else
 		local wifi_meta = read_wifi_station_meta(wifi_status, force)
 
-		local neigh_active = {}
+		local neigh_reachable = {}
 		if type(native) == "table" and type(native.arp) == "table" then
 			for _, a in ipairs(native.arp) do
 				if type(a) == "table" and is_lan_bridge_dev(a.device) and is_valid_unicast_lan_ip(a.ip) and a.mac then
@@ -2044,8 +2101,14 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 					if mac_fmt ~= "00:00:00:00:00:00" and tostring(a.flags or "0x2") ~= "0x0" then
 						local key = normalize_mac_key(mac_fmt)
 						if not local_macs[key] then
-							neigh_active[key] = true
-							if not by_mac[key] then
+							local st_str = tostring(a.state or "")
+							local is_reach = (a.reachable == true)
+								or (st_str == "REACHABLE" or st_str == "DELAY" or st_str == "PROBE" or st_str == "PERMANENT")
+								or (a.reachable == nil and st_str == "")
+							if is_reach then
+								neigh_reachable[key] = true
+							end
+							if not by_mac[key] and (is_reach or fdb_by_mac[key] ~= nil) then
 								local sl_match = static_by_mac[key]
 								local resolved_host = (sl_match and sl_match.name and sl_match.name ~= "" and sl_match.name)
 									or hosts_by_ip[tostring(a.ip)] or ""
@@ -2076,9 +2139,11 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 					if mac_fmt ~= "00:00:00:00:00:00" then
 						local key = normalize_mac_key(mac_fmt)
 						if not local_macs[key] then
-							local is_up = (nstate == "REACHABLE" or nstate == "DELAY" or nstate == "PROBE" or nstate == "STALE" or nstate == "PERMANENT")
-							neigh_active[key] = is_up
-							if not by_mac[key] and is_up then
+							local is_reach = (nstate == "REACHABLE" or nstate == "DELAY" or nstate == "PROBE" or nstate == "PERMANENT")
+							if is_reach then
+								neigh_reachable[key] = true
+							end
+							if not by_mac[key] and (is_reach or fdb_by_mac[key] ~= nil) then
 								local sl_match = static_by_mac[key]
 								local resolved_host = (sl_match and sl_match.name and sl_match.name ~= "" and sl_match.name)
 									or hosts_by_ip[nip] or ""
@@ -2118,19 +2183,9 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 				c.interface = "WiFi " .. (wm.band or "5G")
 			else
 				c.connectionType = "lan"
-				if neigh_active[key] ~= nil then
-					c.active = neigh_active[key]
-					c.online = neigh_active[key]
-				end
-			end
-		end
-	end
-
-	local fdb_by_mac = {}
-	if type(native) == "table" and type(native.bridgeFdb) == "table" then
-		for fmac, entry in pairs(native.bridgeFdb) do
-			if type(entry) == "table" then
-				fdb_by_mac[normalize_mac_key(fmac)] = entry
+				local is_live = (fdb_by_mac[key] ~= nil) or (neigh_reachable[key] == true)
+				c.active = is_live
+				c.online = is_live
 			end
 		end
 	end
@@ -2184,6 +2239,15 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 					if fport then c.port = fport end
 					if type(fdb.label) == "string" and fdb.label ~= "" then
 						c.portLabel = fdb.label
+					end
+				elseif c.online == true then
+					local hist = fdb_hist[key]
+					if type(hist) == "table" and is_port_up(tonumber(hist.port), hist.device) then
+						c.connectionType = "lan"
+						c.port = tonumber(hist.port)
+						if type(hist.portLabel) == "string" and hist.portLabel ~= "" then
+							c.portLabel = hist.portLabel
+						end
 					end
 				end
 			end
@@ -4122,7 +4186,7 @@ local function handle_overview(q)
 		static_leases, static_by_mac, ignored_hosts = DHCP.read_hosts()
 	end
 
-	local overview_clients, overview_neighbors = read_clients(static_by_mac, native, wifi_status, force_probe)
+	local overview_clients, overview_neighbors = read_clients(static_by_mac, native, wifi_status, force_probe, ports_obj)
 	local dhcp_acl, bl_by_mac = DHCP.read_access_control(
 		overview_clients,
 		static_leases,
