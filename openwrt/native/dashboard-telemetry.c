@@ -1911,6 +1911,16 @@ static bool normalize_mac_colon(const char *raw, char out[18]) {
     return false;
 }
 
+static bool is_valid_unicast_ipv4(const char *ip) {
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    char extra = 0;
+    if (sscanf(ip, "%u.%u.%u.%u%c", &a, &b, &c, &d, &extra) != 4) return false;
+    if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+    if (a == 0 || a == 127 || a >= 224) return false; /* unspecified, loopback, multicast/broadcast */
+    if (d == 255) return false; /* subnet broadcast */
+    return true;
+}
+
 static void emit_arp_json(Buf *b) {
     buf_putc(b, '[');
     char *raw = read_file_alloc("/proc/net/arp", 131072, NULL);
@@ -1929,6 +1939,7 @@ static void emit_arp_json(Buf *b) {
             if (sscanf(line, "%63s %15s %15s %31s %31s %47s",
                        ip, hwtype, flags, hwaddr, mask, dev) == 6) {
                 if (strcmp(flags, "0x0") == 0) continue;
+                if (!is_valid_unicast_ipv4(ip)) continue;
                 char mac[18];
                 if (!normalize_mac_colon(hwaddr, mac)) continue;
                 if (strcmp(mac, "00:00:00:00:00:00") == 0) continue;
@@ -2390,6 +2401,72 @@ static void emit_bridge_fdb_json(Buf *b) {
     buf_putc(b, '}');
 }
 
+/* ---------------- 12. /etc/hosts & /tmp/dashboard-wan-sources.json ---------------- */
+
+static void emit_hosts_json(Buf *b) {
+    buf_putc(b, '{');
+    char *raw = read_file_alloc("/etc/hosts", 65536, NULL);
+    if (raw) {
+        char seen_ips[128][24];
+        int emitted = 0;
+        char *p = raw;
+        while (*p && emitted < 128) {
+            char *line = p;
+            char *nl = strchr(p, '\n');
+            if (nl) { *nl = '\0'; p = nl + 1; }
+            else p += strlen(p);
+
+            char *hash = strchr(line, '#');
+            if (hash) *hash = '\0';
+            char *t = trim_inplace(line);
+            if (!*t) continue;
+
+            char ip[64], host[128];
+            if (sscanf(t, "%63s %127s", ip, host) == 2) {
+                if (!is_valid_unicast_ipv4(ip) || !host[0]) continue;
+                bool dup = false;
+                for (int i = 0; i < emitted; i++) {
+                    if (strcmp(seen_ips[i], ip) == 0) { dup = true; break; }
+                }
+                if (dup) continue;
+                snprintf(seen_ips[emitted], sizeof(seen_ips[emitted]), "%s", ip);
+                if (emitted > 0) buf_putc(b, ',');
+                buf_put_json_str(b, ip);
+                buf_putc(b, ':');
+                buf_put_json_str(b, host);
+                emitted++;
+            }
+        }
+        free(raw);
+    }
+    buf_putc(b, '}');
+}
+
+static void emit_wan_sources_json(Buf *b) {
+    char *raw = read_file_alloc("/tmp/dashboard-wan-sources.json", 65536, NULL);
+    if (raw) {
+        const char *p = strstr(raw, "\"sources\"");
+        if (p) {
+            p = strchr(p + 9, ':');
+            if (p) {
+                p = json_skip_ws(p + 1);
+                if (*p == '{') {
+                    const char *start = p;
+                    const char *end = p;
+                    json_skip_value(&end);
+                    if (end > start + 1 && end[-1] == '}') {
+                        buf_putn(b, start, (size_t)(end - start));
+                        free(raw);
+                        return;
+                    }
+                }
+            }
+        }
+        free(raw);
+    }
+    buf_puts(b, "{}");
+}
+
 /* ---------------- Main ---------------- */
 
 int main(void) {
@@ -2457,6 +2534,12 @@ int main(void) {
 
     buf_puts(&out, ",\"bridgeFdb\":");
     emit_bridge_fdb_json(&out);
+
+    buf_puts(&out, ",\"hosts\":");
+    emit_hosts_json(&out);
+
+    buf_puts(&out, ",\"wanSources\":");
+    emit_wan_sources_json(&out);
 
     buf_puts(&out, "}\n");
 

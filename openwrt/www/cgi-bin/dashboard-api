@@ -58,6 +58,8 @@ local CFG = {
 	OVERVIEW_META_FILE = "/tmp/dashboard-overview-meta.json",
 	GPS_STATE_FILE = "/tmp/dashboard-gps.json",
 	NTP_STATE_FILE = "/tmp/dashboard-ntp.json",
+	WAN_SOURCES_FILE = "/tmp/dashboard-wan-sources.json",
+	WAN_SOURCES_TTL = 90,
 }
 
 local function init_rng()
@@ -1813,10 +1815,41 @@ local function read_wifi_station_meta(wifi_status, force)
 	return wifi_meta
 end
 
+local function read_hosts_map(native)
+	if type(native) == "table" and type(native.hosts) == "table" then
+		return native.hosts
+	end
+	local map = {}
+	local raw = read_file("/etc/hosts") or ""
+	for line in raw:gmatch("[^\r\n]+") do
+		local clean = line:gsub("#.*$", "")
+		local ip, host = clean:match("^%s*(%d+%.%d+%.%d+%.%d+)%s+(%S+)")
+		if ip and host and not ip:match("^127%.") and not map[ip] then
+			map[ip] = host
+		end
+	end
+	return map
+end
+
+local function is_lan_bridge_dev(dev)
+	if type(dev) ~= "string" then return false end
+	return dev == "br-lan" or dev:match("^br%-lan%.") ~= nil
+end
+
+local function is_valid_unicast_lan_ip(ip)
+	if type(ip) ~= "string" then return false end
+	local a, b, c, d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+	if not a or a > 255 or b > 255 or c > 255 or d > 255 then return false end
+	if a == 0 or a == 127 or a >= 224 or d == 255 then return false end
+	return true
+end
+
 local function read_clients(static_by_mac, native, wifi_status, force)
 	if not static_by_mac then
 		_, static_by_mac = DHCP.read_hosts()
 	end
+	local hosts_by_ip = read_hosts_map(native)
 	local by_mac = {}
 	local order = {}
 	local now = os.time()
@@ -1837,6 +1870,10 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 					mac = format_mac_colon(lease.mac),
 					interface = "br-lan",
 					leaseExpires = lease_str,
+					expires = lease_str,
+					isStatic = false,
+					leaseType = "dhcp",
+					online = true,
 					active = true,
 				}
 				order[#order + 1] = key
@@ -1859,6 +1896,10 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 					mac = format_mac_colon(mac),
 					interface = "br-lan",
 					leaseExpires = lease_str,
+					expires = lease_str,
+					isStatic = false,
+					leaseType = "dhcp",
+					online = true,
 					active = true,
 				}
 				order[#order + 1] = key
@@ -1935,40 +1976,60 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 		local neigh_active = {}
 		if type(native) == "table" and type(native.arp) == "table" then
 			for _, a in ipairs(native.arp) do
-				if type(a) == "table" and a.device == "br-lan" and a.ip and a.mac then
-					local key = normalize_mac_key(a.mac)
-					neigh_active[key] = true
-					if not by_mac[key] then
-						by_mac[key] = {
-							hostname = tostring(a.ip),
-							ip = tostring(a.ip),
-							mac = format_mac_colon(a.mac),
-							interface = "br-lan",
-							leaseExpires = "ARP",
-							active = true,
-						}
-						order[#order + 1] = key
+				if type(a) == "table" and is_lan_bridge_dev(a.device) and is_valid_unicast_lan_ip(a.ip) and a.mac then
+					local mac_fmt = format_mac_colon(a.mac)
+					if mac_fmt ~= "00:00:00:00:00:00" and tostring(a.flags or "0x2") ~= "0x0" then
+						local key = normalize_mac_key(mac_fmt)
+						neigh_active[key] = true
+						if not by_mac[key] then
+							local sl_match = static_by_mac[key]
+							local resolved_host = (sl_match and sl_match.name and sl_match.name ~= "" and sl_match.name)
+								or hosts_by_ip[tostring(a.ip)] or ""
+							by_mac[key] = {
+								hostname = resolved_host,
+								ip = tostring(a.ip),
+								mac = mac_fmt,
+								interface = tostring(a.device),
+								leaseExpires = "Static",
+								expires = "Static",
+								isStatic = true,
+								leaseType = "static",
+								online = true,
+								active = true,
+							}
+							order[#order + 1] = key
+						end
 					end
 				end
 			end
 		else
-			local neigh_raw = run_cmd("ip -4 neigh show dev br-lan 2>/dev/null")
+			local neigh_raw = run_cmd("ip -4 neigh show 2>/dev/null")
 			for line in neigh_raw:gmatch("[^\n]+") do
-				local nip, nmac, nstate = line:match("^([0-9%.]+)%s+lladdr%s+([0-9a-fA-F:]+)%s+(%S+)")
-				if nip and nmac then
-					local key = normalize_mac_key(nmac)
-					local is_up = (nstate == "REACHABLE" or nstate == "DELAY" or nstate == "PROBE" or nstate == "STALE")
-					neigh_active[key] = is_up
-					if not by_mac[key] and is_up then
-						by_mac[key] = {
-							hostname = nip,
-							ip = nip,
-							mac = format_mac_colon(nmac),
-							interface = "br-lan",
-							leaseExpires = "ARP",
-							active = true,
-						}
-						order[#order + 1] = key
+				local nip, ndev, nmac, nstate = line:match("^([0-9%.]+)%s+dev%s+(%S+)%s+lladdr%s+([0-9a-fA-F:]+)%s+(%S+)")
+				if nip and ndev and nmac and is_lan_bridge_dev(ndev) and is_valid_unicast_lan_ip(nip) then
+					local mac_fmt = format_mac_colon(nmac)
+					if mac_fmt ~= "00:00:00:00:00:00" then
+						local key = normalize_mac_key(mac_fmt)
+						local is_up = (nstate == "REACHABLE" or nstate == "DELAY" or nstate == "PROBE" or nstate == "STALE" or nstate == "PERMANENT")
+						neigh_active[key] = is_up
+						if not by_mac[key] and is_up then
+							local sl_match = static_by_mac[key]
+							local resolved_host = (sl_match and sl_match.name and sl_match.name ~= "" and sl_match.name)
+								or hosts_by_ip[nip] or ""
+							by_mac[key] = {
+								hostname = resolved_host,
+								ip = nip,
+								mac = mac_fmt,
+								interface = ndev,
+								leaseExpires = "Static",
+								expires = "Static",
+								isStatic = true,
+								leaseType = "static",
+								online = true,
+								active = true,
+							}
+							order[#order + 1] = key
+						end
 					end
 				end
 			end
@@ -1980,6 +2041,7 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 			if wm then
 				c.connectionType = "wifi"
 				c.active = true
+				c.online = true
 				c.band = wm.band
 				c.ssid = wm.ssid
 				c.rssi = wm.rssi
@@ -1991,6 +2053,7 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 				c.connectionType = "lan"
 				if neigh_active[key] ~= nil then
 					c.active = neigh_active[key]
+					c.online = neigh_active[key]
 				end
 			end
 		end
@@ -2629,7 +2692,175 @@ local function derive_wan_transport(dev, proto)
 	return p ~= "" and string.upper(p) or "WAN"
 end
 
-local function read_mwan3(mwan3_status, net_dump, rates)
+local function compute_mwan3_policy_shares(mwan3_cfg, mwan3_status, pname)
+	local mnames = (mwan3_cfg and mwan3_cfg.policy_members and mwan3_cfg.policy_members[pname]) or nil
+	local ifaces_st = (type(mwan3_status) == "table" and type(mwan3_status.interfaces) == "table")
+		and mwan3_status.interfaces or {}
+	local shares = {}
+	local list = {}
+
+	if type(mnames) == "table" and #mnames > 0 then
+		local best_metric = nil
+		local candidates = {}
+		for _, mname in ipairs(mnames) do
+			local m = mwan3_cfg.members and mwan3_cfg.members[mname]
+			if m and m.interface then
+				local st = ifaces_st[m.interface]
+				local cfg_if = mwan3_cfg.interfaces and mwan3_cfg.interfaces[m.interface]
+				local fam = (cfg_if and cfg_if.family) or (m.interface:match("6$") and "ipv6" or "ipv4")
+				if fam ~= "ipv6" and type(st) == "table" and st.status == "online" then
+					local met = tonumber(m.metric) or 99
+					local wt = tonumber(m.weight) or 1
+					if wt < 1 then wt = 1 end
+					if not best_metric or met < best_metric then
+						best_metric = met
+						candidates = { { iface = m.interface, weight = wt } }
+					elseif met == best_metric then
+						candidates[#candidates + 1] = { iface = m.interface, weight = wt }
+					end
+				end
+			end
+		end
+
+		if #candidates > 0 then
+			local by_iface = {}
+			local order = {}
+			local total_w = 0
+			for _, c in ipairs(candidates) do
+				if not by_iface[c.iface] then
+					by_iface[c.iface] = 0
+					order[#order + 1] = c.iface
+				end
+				by_iface[c.iface] = by_iface[c.iface] + c.weight
+				total_w = total_w + c.weight
+			end
+			local sum_pct = 0
+			for idx, ifid in ipairs(order) do
+				local pct
+				if idx == #order then
+					pct = math.max(0, 100 - sum_pct)
+				else
+					pct = round_int((by_iface[ifid] * 100.0) / total_w)
+					sum_pct = sum_pct + pct
+				end
+				shares[ifid] = pct
+				list[#list + 1] = { interface = ifid, percent = pct }
+			end
+			return shares, list
+		end
+	end
+
+	-- Fallback to raw ubus policy percentages when UCI policy has no online members
+	local v4 = (type(mwan3_status) == "table" and type(mwan3_status.policies) == "table" and type(mwan3_status.policies.ipv4) == "table")
+		and mwan3_status.policies.ipv4 or {}
+	if type(v4[pname]) == "table" then
+		for _, entry in ipairs(v4[pname]) do
+			if type(entry) == "table" and entry.interface then
+				local pct = tonumber(entry.percent) or 0
+				shares[entry.interface] = pct
+				list[#list + 1] = { interface = tostring(entry.interface), percent = pct }
+			end
+		end
+	end
+	return shares, list
+end
+
+local function read_wan_sources(net_dump, mwan3_status, native, force)
+	local now = os.time()
+	local mtime = file_mtime(CFG.WAN_SOURCES_FILE)
+	if not force and mtime and (now - mtime) < CFG.WAN_SOURCES_TTL then
+		if type(native) == "table" and type(native.wanSources) == "table" then
+			return native.wanSources
+		end
+		local cached = read_json(CFG.WAN_SOURCES_FILE)
+		if type(cached) == "table" and type(cached.sources) == "table" then
+			return cached.sources
+		end
+	end
+
+	-- Build dynamic id:dev pairs for every online/UP IPv4 WAN interface
+	local net_by_name = {}
+	for _, iface in ipairs((net_dump and net_dump.interface) or {}) do
+		if iface.interface then net_by_name[iface.interface] = iface end
+	end
+	local args = {}
+	if type(mwan3_status) == "table" and type(mwan3_status.interfaces) == "table" then
+		for id, st in pairs(mwan3_status.interfaces) do
+			if type(st) == "table" and st.enabled == true and not id:match("6$") then
+				local nif = net_by_name[id]
+				local dev = (nif and (nif.l3_device or nif.device)) or read_uci_iface_option(id, "device") or ""
+				if dev ~= "" and not dev:match("^/") and not dev:match("^@") and id:match("^[%w_%-]+$") and dev:match("^[%w%._%-]+$") then
+					args[#args + 1] = id .. ":" .. dev
+				end
+			end
+		end
+	end
+	table.sort(args)
+
+	if file_exists(CFG.PROBE_BIN) then
+		local arg_str = ""
+		for _, a in ipairs(args) do
+			arg_str = arg_str .. " " .. shell_quote(a)
+		end
+		-- If cached file exists and this is not force=1, refresh in background so warm polls stay fast
+		if not force and mtime then
+			local cached = read_json(CFG.WAN_SOURCES_FILE)
+			if type(cached) == "table" and type(cached.sources) == "table" then
+				os.execute("(" .. shell_quote(CFG.PROBE_BIN) .. " wan-sources" .. arg_str .. " </dev/null >/dev/null 2>&1) &")
+				return cached.sources
+			end
+		end
+		local force_flag = force and " --force" or ""
+		local raw = run_cmd(shell_quote(CFG.PROBE_BIN) .. " wan-sources" .. force_flag .. arg_str .. " 2>/dev/null")
+		if raw ~= "" then
+			local ok, parsed = pcall(cjson.decode, raw)
+			if ok and type(parsed) == "table" and type(parsed.sources) == "table" then
+				return parsed.sources
+			end
+		end
+	else
+		-- Pure-Lua fallback (ARM/MIPS routers without FTLC dashboard-probe)
+		if not force and mtime then
+			local cached = read_json(CFG.WAN_SOURCES_FILE)
+			if type(cached) == "table" and type(cached.sources) == "table" then
+				return cached.sources
+			end
+		end
+		local sources = {}
+		for _, pair in ipairs(args) do
+			local id, dev = pair:match("^([^:]+):(.+)$")
+			local st = mwan3_status and mwan3_status.interfaces and mwan3_status.interfaces[id]
+			if id and dev and st and st.status == "online" then
+				local entry = { device = dev, publicIp = "", isp = "", asn = "", latencyMs = 0, jitterMs = 0, lossPct = 100 }
+				local raw_ip = run_cmd("curl -4 -fsS --interface " .. shell_quote(dev) .. " --connect-timeout 2 --max-time 3 http://ip-api.com/json 2>/dev/null")
+				if raw_ip ~= "" then
+					local ok_p, p = pcall(cjson.decode, raw_ip)
+					if ok_p and type(p) == "table" and p.query then
+						entry.publicIp = tostring(p.query)
+						entry.isp = tostring(p.isp or p.org or "")
+						if p.as then entry.asn = tostring(p.as):match("^(%S+)") or "" end
+					end
+				end
+				local pout = run_cmd("mwan3 use " .. shell_quote(id) .. " ping -c 2 -W 1 1.1.1.1 2>/dev/null")
+				local loss = tonumber(pout:match("(%d+)%%%s+packet loss")) or 100
+				local mn, av, mx = pout:match("min/avg/max[^=]*=%s*([0-9%.]+)/([0-9%.]+)/([0-9%.]+)")
+				entry.lossPct = loss
+				if av then
+					entry.latencyMs = tonumber(string.format("%.1f", tonumber(av) or 0))
+					entry.jitterMs = tonumber(string.format("%.1f", math.max(0, (tonumber(mx) or 0) - (tonumber(mn) or 0))))
+				end
+				sources[id] = entry
+			end
+		end
+		write_file(CFG.WAN_SOURCES_FILE, cjson.encode({ updatedAt = now, sources = sources }))
+		return sources
+	end
+
+	local fallback = read_json(CFG.WAN_SOURCES_FILE)
+	return (type(fallback) == "table" and type(fallback.sources) == "table") and fallback.sources or {}
+end
+
+local function read_mwan3(mwan3_status, net_dump, rates, wan_sources, cellular)
 	if type(mwan3_status) ~= "table" or type(mwan3_status.interfaces) ~= "table" then
 		return {
 			present = false,
@@ -2653,30 +2884,31 @@ local function read_mwan3(mwan3_status, net_dump, rates)
 		end
 	end
 
-	-- Map policies from ubus mwan3 status (IPv4)
+	-- Compute true weight-based traffic shares (fixes OpenWrt mwan3 ubus 0%/100% truncation bug)
 	local v4_policies = (type(mwan3_status.policies) == "table" and type(mwan3_status.policies.ipv4) == "table")
 		and mwan3_status.policies.ipv4 or {}
-	local active_shares = {}
+	local active_shares, active_pol_list = compute_mwan3_policy_shares(mwan3_cfg, mwan3_status, active_policy)
 	local active_iface = ""
 	local active_max_pct = -1
-	local active_pol_list = v4_policies[active_policy]
-	if type(active_pol_list) == "table" then
-		for _, entry in ipairs(active_pol_list) do
-			if type(entry) == "table" and entry.interface then
-				local pct = tonumber(entry.percent) or 0
-				active_shares[entry.interface] = pct
-				if pct > active_max_pct then
-					active_max_pct = pct
-					active_iface = tostring(entry.interface)
-				end
-			end
+	for _, entry in ipairs(active_pol_list) do
+		if entry.percent > active_max_pct then
+			active_max_pct = entry.percent
+			active_iface = entry.interface
 		end
 	end
 
 	local policies = {}
+	local pol_seen = {}
 	local pol_names = {}
 	for pname, _ in pairs(v4_policies) do
+		pol_seen[pname] = true
 		pol_names[#pol_names + 1] = pname
+	end
+	for pname, _ in pairs(mwan3_cfg.policy_members or {}) do
+		if not pol_seen[pname] then
+			pol_seen[pname] = true
+			pol_names[#pol_names + 1] = pname
+		end
 	end
 	table.sort(pol_names, function(a, b)
 		if a == active_policy then return true end
@@ -2684,18 +2916,7 @@ local function read_mwan3(mwan3_status, net_dump, rates)
 		return a < b
 	end)
 	for _, pname in ipairs(pol_names) do
-		local raw_m = v4_policies[pname]
-		local mlist = {}
-		if type(raw_m) == "table" then
-			for _, entry in ipairs(raw_m) do
-				if type(entry) == "table" and entry.interface then
-					mlist[#mlist + 1] = {
-						interface = tostring(entry.interface),
-						percent = tonumber(entry.percent) or 0,
-					}
-				end
-			end
-		end
+		local _, mlist = compute_mwan3_policy_shares(mwan3_cfg, mwan3_status, pname)
 		policies[#policies + 1] = {
 			name = pname,
 			members = mlist,
@@ -2791,6 +3012,23 @@ local function read_mwan3(mwan3_status, net_dump, rates)
 				end
 
 				local share_pct = active_shares[id] or 0
+				local ws = (type(wan_sources) == "table" and type(wan_sources[id]) == "table") and wan_sources[id] or nil
+				local public_ip = (ws and type(ws.publicIp) == "string") and ws.publicIp or ""
+				local isp_name = (ws and type(ws.isp) == "string") and ws.isp or ""
+				local asn_str = (ws and type(ws.asn) == "string") and ws.asn or ""
+				local lat_ms = (ws and tonumber(ws.latencyMs) ~= nil) and tonumber(ws.latencyMs) or nil
+				local jit_ms = (ws and tonumber(ws.jitterMs) ~= nil) and tonumber(ws.jitterMs) or nil
+				local loss_pct = (ws and tonumber(ws.lossPct) ~= nil) and tonumber(ws.lossPct) or nil
+				if isp_name == "" and (transport == "LTE" or tostring(proto) == "modemmanager" or tostring(proto) == "qmi" or tostring(proto) == "mbim") then
+					if type(cellular) == "table" then
+						if type(cellular.operatorName) == "string" and cellular.operatorName ~= "" then
+							isp_name = cellular.operatorName
+						elseif type(cellular.simOperator) == "string" and cellular.simOperator ~= "" then
+							isp_name = cellular.simOperator
+						end
+					end
+				end
+
 				local name_up = string.upper(id)
 				iface_rows[#iface_rows + 1] = {
 					id = id,
@@ -2810,6 +3048,13 @@ local function read_mwan3(mwan3_status, net_dump, rates)
 					up = (st.up == true),
 					active = (share_pct > 0),
 					trafficPercent = share_pct,
+					sharePct = share_pct,
+					publicIp = public_ip,
+					isp = isp_name,
+					asn = asn_str,
+					latencyMs = lat_ms,
+					jitterMs = jit_ms,
+					lossPct = loss_pct,
 					ipv4 = ipv4,
 					gateway = gateway,
 					rxMbps = r.rxMbps or 0,
@@ -2943,21 +3188,11 @@ local function read_mwan3_role(iface_name, iface_up, mwan3_status)
 		end
 	end
 
-	-- Determine active policy traffic from ubus mwan3 status if available
+	-- Determine active policy traffic from computed weight shares
 	local carrying_traffic = false
-	if type(mwan3_status) == "table" and type(mwan3_status.policies) == "table" then
-		local v4 = mwan3_status.policies.ipv4
-		if type(v4) == "table" then
-			local pol = v4[active_policy] or v4.smart_balance or v4.balanced or v4.wan_wanb
-			if type(pol) == "table" then
-				for _, entry in ipairs(pol) do
-					if type(entry) == "table" and entry.interface == iface_name and (tonumber(entry.percent) or 0) > 0 then
-						carrying_traffic = true
-						break
-					end
-				end
-			end
-		end
+	local pol_shares = compute_mwan3_policy_shares(mwan3_cfg, mwan3_status, chosen_pol or active_policy)
+	if (pol_shares[iface_name] or 0) > 0 then
+		carrying_traffic = true
 	end
 
 	local mwan_if = (type(mwan3_status) == "table" and type(mwan3_status.interfaces) == "table")
@@ -3765,13 +4000,15 @@ local function handle_overview(q)
 	end
 
 	local luci_paths_obj = (used_ftlc and type(native.luciPaths) == "table") and native.luciPaths or detect_luci_paths()
+	local cellular_obj = read_cellular(net_dump, rates, force_probe, mwan3_status)
+	local wan_sources_obj = read_wan_sources(net_dump, mwan3_status, native, force_probe)
 
 	local payload = {
 		source = "live",
 		isp = read_isp(force_probe),
 		ispHealth = probe_isp_health(net_dump, force_probe),
-		mwan3 = read_mwan3(mwan3_status, net_dump, rates),
-		cellular = read_cellular(net_dump, rates, force_probe, mwan3_status),
+		mwan3 = read_mwan3(mwan3_status, net_dump, rates, wan_sources_obj, cellular_obj),
+		cellular = cellular_obj,
 		system = {
 			hostname = sys_board.hostname or "OpenWrt",
 			model = model_name,

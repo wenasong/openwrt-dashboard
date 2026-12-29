@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.1.0] - 2026-12-29
 
 ### Added
+- **Per-WAN Internet Sources, Active Load-Balanced Shares, Static IP Clients & Root `/` Redirect**:
+  - Added zero-fork `dashboard-probe wan-sources` (`SO_MARK` + `SO_BINDTODEVICE` ICMP + parallel GeoIP) and merged per-WAN `publicIp`, `isp`, `asn`, `latencyMs`, `jitterMs`, and `lossPct` into `mwan3.interfaces[]` (with cellular operator fallback for Hot-Standby LTE).
+  - Fixed `mwan3` active-tier weight share computation (`compute_mwan3_policy_shares`) so all balanced uplinks (e.g. `WAN 1` 60% + `WAN 2` 40%) report `active: true` and true `sharePct`, with unified labels (`WAN 1`, `WAN 2`, `WAN 3`, `LTE`) across `Mwan3Card`, `NetworkView`, and 1-to-1 per-WAN Internet Source cards on `TopologyView` (zero badge/text overlaps).
+  - Added static-IP LAN host discovery (`br-lan` and `br-lan.*` VLAN ARP neighbors merged with `/etc/hosts`, `/etc/config/dhcp`, and FTLC `bridgeFdb` ports) with `isStatic`/`leaseType` badges and `DHCP`/`Static` filters in `NetworkView` & `TopologyView`.
+  - Updated `vite.config.ts` (`base: '/dashboard/'`) and `deploy/install-openwrt.{ps1,sh}` to install a zero-flash dark root `/` -> `/dashboard/` redirect at `/www/index.html` (backing up original LuCI redirect to `/www/index.html.luci.bak` and keeping `/cgi-bin/luci/` intact).
 - **Interactive Physical Network Topology View (`TopologyView.tsx` + `topologyLayout.ts`) & FTLC Bridge FDB Mapping**:
   - Zero-fork Linux Bridge FDB parser (`bridgeFdb` from `/sys/class/net/br-lan/brforward`) added to `openwrt/native/dashboard-telemetry.c` (`150 KB` static ELF, `0` AVX/FMA/BMI2, `~11.5 ms`) and wired into `dashboard-api` `read_clients()` (`client.port`, `client.portLabel`), with pure-Lua fallback on non-`x86_64` routers.
   - Lazy-loaded interactive SVG Bézier topology canvas (`Topology` sidebar nav + `Topology →` shortcut in Overview Interface Details) with drag-pan, wheel/pinch zoom, LR ↔ TB rotation, cluster expand/collapse, filters (`All`, `Online`, `Infra Only`, `Untrusted`), Multi-WAN `mwan3` uplinks (Tier 1 Balance, emerald Hot-Standby, LTE signal/RSRP), dynamic physical LAN ports, auto-inferred unmanaged L2 switch nodes, Wi-Fi band grouping, and dark-first glass Node Inspector.

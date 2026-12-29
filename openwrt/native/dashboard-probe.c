@@ -7,6 +7,7 @@
  *   dashboard-probe isp <id> <label> <host> [<id2> <label2> <host2> ...]
  *   dashboard-probe ping <ip> [timeout_ms]
  *   dashboard-probe tcp-batch   (stdin lines: <id> <ip> <port> [http_path])
+ *   dashboard-probe wan-sources [--force] [id:dev ...]
  */
 
 #define _GNU_SOURCE
@@ -14,6 +15,8 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <net/if.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
@@ -22,10 +25,43 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef SO_MARK
+#define SO_MARK 36
+#endif
+#ifndef SO_BINDTODEVICE
+#define SO_BINDTODEVICE 25
+#endif
+#ifndef WS_SIOCGIFFLAGS
+#define WS_SIOCGIFFLAGS 0x8913UL
+#endif
+#ifndef WS_SIOCGIFADDR
+#define WS_SIOCGIFADDR 0x8915UL
+#endif
+#ifndef WS_IFF_UP
+#define WS_IFF_UP 0x1
+#endif
+
+typedef struct {
+    char ifr_name[16];
+    union {
+        struct sockaddr ifr_addr;
+        short           ifr_flags;
+        char            pad[24];
+    } u;
+} ws_ifreq_t;
+
+#define WAN_SOURCES_FILE     "/tmp/dashboard-wan-sources.json"
+#define WAN_ICMP_TTL_SEC     60
+#define WAN_GEOIP_TTL_SEC    300
+#define WAN_GEOIP_BUDGET_MS  4000
+#define MAX_WAN_SOURCES      16
 
 #define MAX_ISP_TARGETS     32
 #define ISP_ROUNDS          2
@@ -1134,12 +1170,882 @@ static int cmd_tcp_batch(void) {
     return 0;
 }
 
+/* =========================================================================
+ * Subcommand 4: dashboard-probe wan-sources [--force] [id:dev ...]
+ * Probes every online WAN interface using SO_MARK + SO_BINDTODEVICE + bind(src_ip):
+ *   - Per-WAN ICMP RTT/jitter/loss to 1.1.1.1 & 1.0.0.1 (parallel across all WANs)
+ *   - Per-WAN publicIp / isp / asn via http://ip-api.com/json (5 min cache)
+ * Writes /tmp/dashboard-wan-sources.json atomically and prints JSON to stdout.
+ * ========================================================================= */
+typedef struct {
+    int64_t  ip_checked_at;
+    int64_t  icmp_sent_ns[4];
+    int64_t  icmp_rtt_ns[4];
+    int64_t  avg_tenths;
+    int64_t  jitter_tenths;
+    size_t   req_len;
+    size_t   req_off;
+    size_t   resp_len;
+    uint32_t src_addr;
+    int      icmp_fd;
+    int      tcp_fd;
+    int      tcp_state; /* 0=none, 1=conn, 2=write, 3=read, 4=done */
+    int      loss_pct;
+    bool     icmp_is_dgram;
+    bool     up;
+    bool     need_geoip;
+    bool     icmp_sent[4];
+    bool     icmp_got[4];
+    char     id[32];
+    char     dev[32];
+    char     local_ip[24];
+    char     public_ip[48];
+    char     isp[96];
+    char     asn[32];
+    char     req_buf[256];
+    char     resp_buf[4096];
+} wan_source_t;
+
+static char *ws_read_file(const char *path, size_t max_bytes, size_t *out_len) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    char *buf = (char *)malloc(max_bytes + 1);
+    if (!buf) { close(fd); return NULL; }
+    size_t total = 0;
+    while (total < max_bytes) {
+        ssize_t r = read(fd, buf + total, max_bytes - total);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            free(buf);
+            close(fd);
+            return NULL;
+        }
+        if (r == 0) break;
+        total += (size_t)r;
+    }
+    close(fd);
+    buf[total] = '\0';
+    if (out_len) *out_len = total;
+    return buf;
+}
+
+static bool ws_write_atomic(const char *path, const char *data, size_t len) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return false;
+    size_t off = 0;
+    bool ok = true;
+    while (off < len) {
+        ssize_t w = write(fd, data + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        off += (size_t)w;
+    }
+    close(fd);
+    if (ok && rename(tmp, path) == 0) return true;
+    unlink(tmp);
+    return false;
+}
+
+static void ws_uci_token(const char *s, char *out, size_t out_sz) {
+    while (*s && isspace((unsigned char)*s)) s++;
+    char q = 0;
+    if (*s == '\'' || *s == '"') q = *s++;
+    size_t i = 0;
+    while (*s && i + 1 < out_sz) {
+        if (q) {
+            if (*s == q) break;
+        } else {
+            if (isspace((unsigned char)*s) || *s == '#') break;
+        }
+        out[i++] = *s++;
+    }
+    out[i] = '\0';
+}
+
+static bool ws_json_extract_str(const char *json, const char *key, char *out, size_t out_sz) {
+    out[0] = '\0';
+    if (!json || !key) return false;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (*p != ':') return false;
+    p++;
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (*p != '"') return false;
+    p++;
+    size_t i = 0;
+    while (*p && *p != '"' && i + 1 < out_sz) {
+        if (*p == '\\' && p[1]) {
+            p++;
+            switch (*p) {
+                case 'n': out[i++] = '\n'; break;
+                case 'r': out[i++] = '\r'; break;
+                case 't': out[i++] = '\t'; break;
+                default:  out[i++] = *p; break;
+            }
+            p++;
+        } else {
+            out[i++] = *p++;
+        }
+    }
+    out[i] = '\0';
+    return i > 0;
+}
+
+static bool ws_json_extract_i64(const char *json, const char *key, int64_t *out) {
+    if (!json || !key) return false;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (*p != ':') return false;
+    p++;
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (!isdigit((unsigned char)*p) && *p != '-') return false;
+    *out = strtoll(p, NULL, 10);
+    return true;
+}
+
+static bool ws_get_iface_ipv4(const char *dev, uint32_t *out_addr, char out_ip[24]) {
+    out_ip[0] = '\0';
+    *out_addr = 0;
+    if (!dev || !dev[0] || dev[0] == '/' || dev[0] == '@') return false;
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0) return false;
+    ws_ifreq_t ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", dev);
+    if (ioctl(s, WS_SIOCGIFFLAGS, &ifr) != 0 || !(ifr.u.ifr_flags & WS_IFF_UP)) {
+        close(s);
+        return false;
+    }
+    memset(&ifr, 0, sizeof(ifr));
+    snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", dev);
+    if (ioctl(s, WS_SIOCGIFADDR, &ifr) != 0) {
+        close(s);
+        return false;
+    }
+    close(s);
+    struct sockaddr_in *sin = (struct sockaddr_in *)&ifr.u.ifr_addr;
+    *out_addr = sin->sin_addr.s_addr;
+    if (*out_addr == 0) return false;
+    inet_ntop(AF_INET, &sin->sin_addr, out_ip, 24);
+    return out_ip[0] != '\0';
+}
+
+static void ws_bind_socket(int fd, const char *dev, uint32_t src_addr, uint32_t mmx_mask) {
+    if (mmx_mask != 0) {
+        (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mmx_mask, sizeof(mmx_mask));
+    }
+    if (dev && dev[0]) {
+        (void)setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev, (socklen_t)(strlen(dev) + 1));
+    }
+    if (src_addr != 0) {
+        struct sockaddr_in local;
+        memset(&local, 0, sizeof(local));
+        local.sin_family = AF_INET;
+        local.sin_addr.s_addr = src_addr;
+        (void)bind(fd, (struct sockaddr *)&local, sizeof(local));
+    }
+}
+
+static void ws_discover_from_uci(wan_source_t *wans, int *wcnt, uint32_t *out_mmx_mask) {
+    *out_mmx_mask = 0x3f00U;
+    /* 1. Map interface -> device from /etc/config/network */
+    typedef struct { char id[32]; char dev[32]; } net_dev_t;
+    net_dev_t ndevs[32];
+    int ncnt = 0;
+    char *ncfg = ws_read_file("/etc/config/network", 65536, NULL);
+    if (ncfg) {
+        char cur_sec[32] = "";
+        char *p = ncfg;
+        while (*p) {
+            char *line = p;
+            char *nl = strchr(p, '\n');
+            if (nl) { *nl = '\0'; p = nl + 1; } else p += strlen(p);
+            while (*line && isspace((unsigned char)*line)) line++;
+            if (strncmp(line, "config", 6) == 0 && isspace((unsigned char)line[6])) {
+                const char *q = line + 6;
+                while (*q && isspace((unsigned char)*q)) q++;
+                if (strncmp(q, "interface", 9) == 0 && isspace((unsigned char)q[9])) {
+                    ws_uci_token(q + 9, cur_sec, sizeof(cur_sec));
+                } else {
+                    cur_sec[0] = '\0';
+                }
+            } else if (cur_sec[0] && strncmp(line, "option", 6) == 0 && isspace((unsigned char)line[6])) {
+                const char *q = line + 6;
+                while (*q && isspace((unsigned char)*q)) q++;
+                if ((strncmp(q, "device", 6) == 0 && isspace((unsigned char)q[6])) ||
+                    (strncmp(q, "ifname", 6) == 0 && isspace((unsigned char)q[6]))) {
+                    char dev[32];
+                    ws_uci_token(q + 6, dev, sizeof(dev));
+                    if (dev[0] && ncnt < 32) {
+                        snprintf(ndevs[ncnt].id, sizeof(ndevs[ncnt].id), "%s", cur_sec);
+                        snprintf(ndevs[ncnt].dev, sizeof(ndevs[ncnt].dev), "%s", dev);
+                        ncnt++;
+                    }
+                }
+            }
+        }
+        free(ncfg);
+    }
+
+    /* 2. Read mmx_mask + enabled IPv4 interfaces from /etc/config/mwan3 */
+    char *mcfg = ws_read_file("/etc/config/mwan3", 65536, NULL);
+    if (mcfg) {
+        char cur_type[24] = "", cur_name[32] = "";
+        bool cur_enabled = true, cur_ipv6 = false;
+        char *p = mcfg;
+        while (*p) {
+            char *line = p;
+            char *nl = strchr(p, '\n');
+            if (nl) { *nl = '\0'; p = nl + 1; } else p += strlen(p);
+            while (*line && isspace((unsigned char)*line)) line++;
+            if (!*line || *line == '#') continue;
+
+            if (strncmp(line, "config", 6) == 0 && isspace((unsigned char)line[6])) {
+                if (strcmp(cur_type, "interface") == 0 && cur_name[0] && cur_enabled && !cur_ipv6 && *wcnt < MAX_WAN_SOURCES) {
+                    bool exists = false;
+                    for (int i = 0; i < *wcnt; i++) {
+                        if (strcmp(wans[i].id, cur_name) == 0) { exists = true; break; }
+                    }
+                    if (!exists) {
+                        wan_source_t *w = &wans[*wcnt];
+                        memset(w, 0, sizeof(*w));
+                        w->icmp_fd = -1;
+                        w->tcp_fd = -1;
+                        snprintf(w->id, sizeof(w->id), "%s", cur_name);
+                        for (int k = 0; k < ncnt; k++) {
+                            if (strcmp(ndevs[k].id, cur_name) == 0) {
+                                snprintf(w->dev, sizeof(w->dev), "%s", ndevs[k].dev);
+                                break;
+                            }
+                        }
+                        if (!w->dev[0] || w->dev[0] == '/') {
+                            if (strcmp(cur_name, "wan4") == 0 || strcmp(cur_name, "wwan") == 0) {
+                                snprintf(w->dev, sizeof(w->dev), "wwan0");
+                            }
+                        }
+                        (*wcnt)++;
+                    }
+                }
+                const char *q = line + 6;
+                while (*q && isspace((unsigned char)*q)) q++;
+                size_t ti = 0;
+                while (*q && !isspace((unsigned char)*q) && ti + 1 < sizeof(cur_type)) cur_type[ti++] = *q++;
+                cur_type[ti] = '\0';
+                ws_uci_token(q, cur_name, sizeof(cur_name));
+                cur_enabled = true;
+                cur_ipv6 = (strlen(cur_name) > 1 && cur_name[strlen(cur_name) - 1] == '6');
+            } else if (strncmp(line, "option", 6) == 0 && isspace((unsigned char)line[6])) {
+                const char *q = line + 6;
+                while (*q && isspace((unsigned char)*q)) q++;
+                char opt[32] = "", val[64] = "";
+                size_t oi = 0;
+                while (*q && !isspace((unsigned char)*q) && oi + 1 < sizeof(opt)) opt[oi++] = *q++;
+                opt[oi] = '\0';
+                ws_uci_token(q, val, sizeof(val));
+                if (strcmp(cur_type, "globals") == 0 && strcmp(opt, "mmx_mask") == 0 && val[0]) {
+                    unsigned long m = strtoul(val, NULL, 0);
+                    if (m > 0) *out_mmx_mask = (uint32_t)m;
+                } else if (strcmp(cur_type, "interface") == 0) {
+                    if (strcmp(opt, "enabled") == 0) cur_enabled = (strcmp(val, "0") != 0);
+                    else if (strcmp(opt, "family") == 0) cur_ipv6 = (strcmp(val, "ipv6") == 0);
+                }
+            }
+        }
+        /* Flush last section */
+        if (strcmp(cur_type, "interface") == 0 && cur_name[0] && cur_enabled && !cur_ipv6 && *wcnt < MAX_WAN_SOURCES) {
+            bool exists = false;
+            for (int i = 0; i < *wcnt; i++) {
+                if (strcmp(wans[i].id, cur_name) == 0) { exists = true; break; }
+            }
+            if (!exists) {
+                wan_source_t *w = &wans[*wcnt];
+                memset(w, 0, sizeof(*w));
+                w->icmp_fd = -1;
+                w->tcp_fd = -1;
+                snprintf(w->id, sizeof(w->id), "%s", cur_name);
+                for (int k = 0; k < ncnt; k++) {
+                    if (strcmp(ndevs[k].id, cur_name) == 0) {
+                        snprintf(w->dev, sizeof(w->dev), "%s", ndevs[k].dev);
+                        break;
+                    }
+                }
+                if (!w->dev[0] || w->dev[0] == '/') {
+                    if (strcmp(cur_name, "wan4") == 0 || strcmp(cur_name, "wwan") == 0) {
+                        snprintf(w->dev, sizeof(w->dev), "wwan0");
+                    }
+                }
+                (*wcnt)++;
+            }
+        }
+        free(mcfg);
+    }
+}
+
+static void ws_load_cached_geoip(const char *cached_json, wan_source_t *wans, int wcnt) {
+    if (!cached_json) return;
+    const char *src_pos = strstr(cached_json, "\"sources\"");
+    if (!src_pos) return;
+    for (int i = 0; i < wcnt; i++) {
+        char kpat[40];
+        snprintf(kpat, sizeof(kpat), "\"%s\":{", wans[i].id);
+        const char *entry = strstr(src_pos, kpat);
+        if (!entry) continue;
+        const char *end = strchr(entry + strlen(kpat), '}');
+        if (!end) continue;
+        size_t elen = (size_t)(end - entry + 1);
+        char ebuf[1024];
+        if (elen >= sizeof(ebuf)) elen = sizeof(ebuf) - 1;
+        memcpy(ebuf, entry, elen);
+        ebuf[elen] = '\0';
+
+        char old_local[24] = "";
+        ws_json_extract_str(ebuf, "localIp", old_local, sizeof(old_local));
+        if (old_local[0] && strcmp(old_local, wans[i].local_ip) == 0) {
+            ws_json_extract_str(ebuf, "publicIp", wans[i].public_ip, sizeof(wans[i].public_ip));
+            ws_json_extract_str(ebuf, "isp", wans[i].isp, sizeof(wans[i].isp));
+            ws_json_extract_str(ebuf, "asn", wans[i].asn, sizeof(wans[i].asn));
+            ws_json_extract_i64(ebuf, "ipCheckedAt", &wans[i].ip_checked_at);
+        }
+    }
+}
+
+/* C23-safe buffer append helpers */
+typedef struct {
+    char  *data;
+    size_t len;
+    size_t cap;
+} ws_buf_t;
+
+static void wsb_reserve(ws_buf_t *b, size_t extra) {
+    if (b->len + extra + 1 <= b->cap) return;
+    size_t nc = b->cap ? b->cap * 2 : 4096;
+    while (nc < b->len + extra + 1) nc *= 2;
+    char *nb = (char *)realloc(b->data, nc);
+    if (!nb) _exit(1);
+    b->data = nb;
+    b->cap = nc;
+}
+
+static void wsb_puts(ws_buf_t *b, const char *s) {
+    size_t n = strlen(s);
+    wsb_reserve(b, n);
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static void wsb_putc(ws_buf_t *b, char c) {
+    wsb_reserve(b, 1);
+    b->data[b->len++] = c;
+    b->data[b->len] = '\0';
+}
+
+static void wsb_put_jstr(ws_buf_t *b, const char *s) {
+    wsb_putc(b, '"');
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+            unsigned char c = *p;
+            if (c == '"') wsb_puts(b, "\\\"");
+            else if (c == '\\') wsb_puts(b, "\\\\");
+            else if (c == '\n') wsb_puts(b, "\\n");
+            else if (c == '\r') wsb_puts(b, "\\r");
+            else if (c == '\t') wsb_puts(b, "\\t");
+            else if (c < 0x20) {
+                char e[8];
+                snprintf(e, sizeof(e), "\\u%04x", (unsigned)c);
+                wsb_puts(b, e);
+            } else {
+                wsb_putc(b, (char)c);
+            }
+        }
+    }
+    wsb_putc(b, '"');
+}
+
+/* Direct RFC 1035 UDP DNS A-record resolver (works in static ELF without glibc NSS) */
+static bool ws_dns_query_server(const char *host, uint32_t ns_ip, uint32_t *out_ip) {
+    uint8_t q[128];
+    memset(q, 0, sizeof(q));
+    uint16_t txid = (uint16_t)((getpid() & 0xFFFF) ^ 0xA519);
+    q[0] = (uint8_t)(txid >> 8);
+    q[1] = (uint8_t)(txid & 0xFF);
+    q[2] = 0x01; /* RD=1 */
+    q[5] = 0x01; /* QDCOUNT=1 */
+
+    size_t pos = 12;
+    const char *p = host;
+    while (*p && pos + 6 < sizeof(q)) {
+        const char *dot = strchr(p, '.');
+        size_t l = dot ? (size_t)(dot - p) : strlen(p);
+        if (l == 0 || l > 63 || pos + 1 + l + 5 >= sizeof(q)) return false;
+        q[pos++] = (uint8_t)l;
+        memcpy(q + pos, p, l);
+        pos += l;
+        if (!dot) break;
+        p = dot + 1;
+    }
+    q[pos++] = 0x00; /* root label */
+    q[pos++] = 0x00; q[pos++] = 0x01; /* QTYPE=A */
+    q[pos++] = 0x00; q[pos++] = 0x01; /* QCLASS=IN */
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return false;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(53);
+    dst.sin_addr.s_addr = ns_ip;
+
+    bool found = false;
+    if (sendto(fd, q, pos, 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)pos) {
+        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+        if (poll(&pfd, 1, 1200) > 0 && (pfd.revents & POLLIN)) {
+            uint8_t resp[512];
+            ssize_t r = recv(fd, resp, sizeof(resp), 0);
+            if (r >= 12 && resp[0] == q[0] && resp[1] == q[1]) {
+                uint16_t qd = (uint16_t)((resp[4] << 8) | resp[5]);
+                uint16_t an = (uint16_t)((resp[6] << 8) | resp[7]);
+                size_t off = 12;
+                /* Skip questions */
+                for (uint16_t i = 0; i < qd && off < (size_t)r; i++) {
+                    while (off < (size_t)r) {
+                        uint8_t len = resp[off];
+                        if (len == 0) { off++; break; }
+                        if ((len & 0xC0) == 0xC0) { off += 2; break; }
+                        off += 1 + len;
+                    }
+                    off += 4; /* QTYPE + QCLASS */
+                }
+                /* Scan answers for TYPE=A (1), CLASS=IN (1), RDLENGTH=4 */
+                for (uint16_t i = 0; i < an && off + 12 <= (size_t)r; i++) {
+                    while (off < (size_t)r) {
+                        uint8_t len = resp[off];
+                        if (len == 0) { off++; break; }
+                        if ((len & 0xC0) == 0xC0) { off += 2; break; }
+                        off += 1 + len;
+                    }
+                    if (off + 10 > (size_t)r) break;
+                    uint16_t rtype = (uint16_t)((resp[off] << 8) | resp[off + 1]);
+                    uint16_t rclass = (uint16_t)((resp[off + 2] << 8) | resp[off + 3]);
+                    uint16_t rdlen = (uint16_t)((resp[off + 8] << 8) | resp[off + 9]);
+                    off += 10;
+                    if (off + rdlen > (size_t)r) break;
+                    if (rtype == 1 && rclass == 1 && rdlen == 4) {
+                        memcpy(out_ip, resp + off, 4);
+                        found = (*out_ip != 0);
+                        break;
+                    }
+                    off += rdlen;
+                }
+            }
+        }
+    }
+    close(fd);
+    return found;
+}
+
+static uint32_t ws_resolve_ipv4(const char *host) {
+    struct in_addr in;
+    if (inet_pton(AF_INET, host, &in) == 1) return in.s_addr;
+
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, "80", &hints, &res) == 0 && res) {
+        uint32_t ip = ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr;
+        freeaddrinfo(res);
+        if (ip != 0) return ip;
+    }
+
+    /* Try nameservers from /etc/resolv.conf, then 127.0.0.1, then 1.1.1.1 */
+    uint32_t servers[6];
+    int scnt = 0;
+    char *rc = ws_read_file("/etc/resolv.conf", 4096, NULL);
+    if (rc) {
+        char *p = rc;
+        while (*p && scnt < 4) {
+            char *line = p;
+            char *nl = strchr(p, '\n');
+            if (nl) { *nl = '\0'; p = nl + 1; } else p += strlen(p);
+            char ns[64];
+            if (sscanf(line, " nameserver %63s", ns) == 1 && inet_pton(AF_INET, ns, &in) == 1) {
+                servers[scnt++] = in.s_addr;
+            }
+        }
+        free(rc);
+    }
+    if (inet_pton(AF_INET, "127.0.0.1", &in) == 1 && scnt < 6) servers[scnt++] = in.s_addr;
+    if (inet_pton(AF_INET, "1.1.1.1", &in) == 1 && scnt < 6) servers[scnt++] = in.s_addr;
+
+    for (int i = 0; i < scnt; i++) {
+        uint32_t ip = 0;
+        if (ws_dns_query_server(host, servers[i], &ip)) return ip;
+    }
+    return 0;
+}
+
+static int cmd_wan_sources(int argc, char **argv) {
+    signal(SIGPIPE, SIG_IGN);
+    bool force = false;
+    wan_source_t wans[MAX_WAN_SOURCES];
+    int wcnt = 0;
+    uint32_t mmx_mask = 0x3f00U;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--force") == 0) {
+            force = true;
+            continue;
+        }
+        const char *colon = strchr(argv[i], ':');
+        if (colon && colon > argv[i] && colon[1] && wcnt < MAX_WAN_SOURCES) {
+            wan_source_t *w = &wans[wcnt++];
+            memset(w, 0, sizeof(*w));
+            w->icmp_fd = -1;
+            w->tcp_fd = -1;
+            size_t ilen = (size_t)(colon - argv[i]);
+            if (ilen >= sizeof(w->id)) ilen = sizeof(w->id) - 1;
+            memcpy(w->id, argv[i], ilen);
+            w->id[ilen] = '\0';
+            snprintf(w->dev, sizeof(w->dev), "%s", colon + 1);
+        }
+    }
+
+    /* Return cached file directly if fresh (< WAN_ICMP_TTL_SEC) and not --force */
+    time_t now_s = time(NULL);
+    size_t cached_len = 0;
+    char *cached_raw = ws_read_file(WAN_SOURCES_FILE, 65536, &cached_len);
+    if (!force && cached_raw && cached_len > 2) {
+        struct stat st;
+        if (stat(WAN_SOURCES_FILE, &st) == 0 && now_s >= st.st_mtime && (now_s - st.st_mtime) < WAN_ICMP_TTL_SEC) {
+            fwrite(cached_raw, 1, cached_len, stdout);
+            if (cached_raw[cached_len - 1] != '\n') putchar('\n');
+            free(cached_raw);
+            return 0;
+        }
+    }
+
+    /* Also discover any additional mwan3 interfaces + mmx_mask from UCI */
+    ws_discover_from_uci(wans, &wcnt, &mmx_mask);
+
+    /* Resolve local IPv4 & UP status for each WAN */
+    int up_cnt = 0;
+    for (int i = 0; i < wcnt; i++) {
+        wans[i].up = ws_get_iface_ipv4(wans[i].dev, &wans[i].src_addr, wans[i].local_ip);
+        if (wans[i].up) up_cnt++;
+    }
+
+    /* Reuse cached publicIp/isp/asn if < 5 min old and local IP unchanged */
+    if (cached_raw) {
+        ws_load_cached_geoip(cached_raw, wans, wcnt);
+        free(cached_raw);
+        cached_raw = NULL;
+    }
+
+    int geoip_needed = 0;
+    for (int i = 0; i < wcnt; i++) {
+        if (!wans[i].up) continue;
+        if (force || !wans[i].public_ip[0] || !wans[i].isp[0] ||
+            (now_s - wans[i].ip_checked_at) >= WAN_GEOIP_TTL_SEC) {
+            wans[i].need_geoip = true;
+            geoip_needed++;
+        }
+    }
+
+    /* 1. Per-WAN parallel ICMP RTT/jitter/loss probe (2 targets x 2 rounds = 4 pings/WAN) */
+    if (up_cnt > 0) {
+        uint32_t probe_ips[2];
+        struct in_addr tmp_in;
+        inet_pton(AF_INET, "1.1.1.1", &tmp_in); probe_ips[0] = tmp_in.s_addr;
+        inet_pton(AF_INET, "1.0.0.1", &tmp_in); probe_ips[1] = tmp_in.s_addr;
+
+        uint16_t base_id = (uint16_t)((getpid() & 0xFFFF) ^ 0x4E2B);
+        for (int i = 0; i < wcnt; i++) {
+            if (!wans[i].up) continue;
+            wans[i].icmp_fd = open_icmp_socket(&wans[i].icmp_is_dgram);
+            if (wans[i].icmp_fd >= 0) {
+                ws_bind_socket(wans[i].icmp_fd, wans[i].dev, wans[i].src_addr, mmx_mask);
+            }
+        }
+
+        for (int r = 0; r < 2; r++) {
+            int64_t rstart = now_ns();
+            int pending = 0;
+            for (int i = 0; i < wcnt; i++) {
+                if (!wans[i].up || wans[i].icmp_fd < 0) continue;
+                uint16_t wid = (uint16_t)(base_id + (uint16_t)i);
+                for (int t = 0; t < 2; t++) {
+                    int slot = r * 2 + t;
+                    uint16_t seq = (uint16_t)(slot + 1);
+                    wans[i].icmp_sent_ns[slot] = now_ns();
+                    if (send_icmp_echo(wans[i].icmp_fd, probe_ips[t], wid, seq)) {
+                        wans[i].icmp_sent[slot] = true;
+                        pending++;
+                    }
+                }
+            }
+
+            int64_t deadline = rstart + 900LL * 1000000LL;
+            while (pending > 0) {
+                int64_t now = now_ns();
+                if (now >= deadline) break;
+                struct pollfd pfds[MAX_WAN_SOURCES];
+                int pmap[MAX_WAN_SOURCES];
+                int nfds = 0;
+                for (int i = 0; i < wcnt; i++) {
+                    if (wans[i].up && wans[i].icmp_fd >= 0) {
+                        pfds[nfds].fd = wans[i].icmp_fd;
+                        pfds[nfds].events = POLLIN;
+                        pfds[nfds].revents = 0;
+                        pmap[nfds] = i;
+                        nfds++;
+                    }
+                }
+                if (nfds == 0) break;
+                int wait_ms = (int)((deadline - now + 999999LL) / 1000000LL);
+                if (wait_ms < 1) wait_ms = 1;
+                int pr = poll(pfds, (nfds_t)nfds, wait_ms);
+                if (pr <= 0) {
+                    if (pr < 0 && errno == EINTR) continue;
+                    break;
+                }
+                for (int k = 0; k < nfds; k++) {
+                    if (!(pfds[k].revents & POLLIN)) continue;
+                    int idx = pmap[k];
+                    uint16_t wid = (uint16_t)(base_id + (uint16_t)idx);
+                    uint32_t saddr = 0;
+                    uint16_t rseq = 0;
+                    while (recv_icmp_reply(wans[idx].icmp_fd, wans[idx].icmp_is_dgram, wid, &saddr, &rseq)) {
+                        int64_t rt = now_ns();
+                        int slot = (int)rseq - 1;
+                        if (slot >= 0 && slot < 4 && wans[idx].icmp_sent[slot] && !wans[idx].icmp_got[slot]) {
+                            wans[idx].icmp_got[slot] = true;
+                            int64_t dt = rt - wans[idx].icmp_sent_ns[slot];
+                            wans[idx].icmp_rtt_ns[slot] = dt > 0 ? dt : 1;
+                            if (slot / 2 == r && pending > 0) pending--;
+                        }
+                    }
+                }
+            }
+            if (r == 0) {
+                struct timespec sp = { .tv_sec = 0, .tv_nsec = 25000000LL };
+                nanosleep(&sp, NULL);
+            }
+        }
+
+        for (int i = 0; i < wcnt; i++) {
+            if (wans[i].icmp_fd >= 0) { close(wans[i].icmp_fd); wans[i].icmp_fd = -1; }
+            if (!wans[i].up) continue;
+            int got = 0;
+            int64_t min_ns = 0, max_ns = 0, sum_ns = 0;
+            for (int s = 0; s < 4; s++) {
+                if (wans[i].icmp_got[s]) {
+                    int64_t v = wans[i].icmp_rtt_ns[s];
+                    if (got == 0 || v < min_ns) min_ns = v;
+                    if (got == 0 || v > max_ns) max_ns = v;
+                    sum_ns += v;
+                    got++;
+                }
+            }
+            wans[i].loss_pct = ((4 - got) * 100) / 4;
+            if (got > 0) {
+                int64_t min_t = ns_to_tenths_ms(min_ns);
+                int64_t max_t = ns_to_tenths_ms(max_ns);
+                wans[i].avg_tenths = ns_to_tenths_ms(sum_ns / got);
+                wans[i].jitter_tenths = (max_t >= min_t) ? (max_t - min_t) : 0;
+            }
+        }
+    }
+
+    /* 2. Per-WAN parallel GeoIP HTTP lookup via http://ip-api.com/json (SO_MARK + SO_BINDTODEVICE) */
+    if (geoip_needed > 0) {
+        uint32_t api_ip = ws_resolve_ipv4("ip-api.com");
+
+        if (api_ip != 0) {
+            static const char http_req[] =
+                "GET /json?fields=status,isp,org,as,query HTTP/1.0\r\n"
+                "Host: ip-api.com\r\n"
+                "User-Agent: openwrt-dashboard-probe/1.0\r\n"
+                "Connection: close\r\n\r\n";
+
+            int active_tcp = 0;
+            for (int i = 0; i < wcnt; i++) {
+                if (!wans[i].up || !wans[i].need_geoip) continue;
+                int sfd = socket(AF_INET, SOCK_STREAM, 0);
+                if (sfd < 0) continue;
+                int fl = fcntl(sfd, F_GETFL, 0);
+                if (fl >= 0) (void)fcntl(sfd, F_SETFL, fl | O_NONBLOCK);
+                ws_bind_socket(sfd, wans[i].dev, wans[i].src_addr, mmx_mask);
+
+                snprintf(wans[i].req_buf, sizeof(wans[i].req_buf), "%s", http_req);
+                wans[i].req_len = strlen(wans[i].req_buf);
+                wans[i].req_off = 0;
+                wans[i].resp_len = 0;
+
+                struct sockaddr_in dst;
+                memset(&dst, 0, sizeof(dst));
+                dst.sin_family = AF_INET;
+                dst.sin_port = htons(80);
+                dst.sin_addr.s_addr = api_ip;
+
+                int rc = connect(sfd, (struct sockaddr *)&dst, sizeof(dst));
+                if (rc == 0) {
+                    wans[i].tcp_fd = sfd;
+                    wans[i].tcp_state = 2;
+                    active_tcp++;
+                } else if (errno == EINPROGRESS) {
+                    wans[i].tcp_fd = sfd;
+                    wans[i].tcp_state = 1;
+                    active_tcp++;
+                } else {
+                    close(sfd);
+                }
+            }
+
+            int64_t deadline = now_ns() + (int64_t)WAN_GEOIP_BUDGET_MS * 1000000LL;
+            while (active_tcp > 0) {
+                int64_t now = now_ns();
+                if (now >= deadline) break;
+                struct pollfd pfds[MAX_WAN_SOURCES];
+                int pmap[MAX_WAN_SOURCES];
+                int nfds = 0;
+                for (int i = 0; i < wcnt; i++) {
+                    if (wans[i].tcp_fd >= 0 && wans[i].tcp_state >= 1 && wans[i].tcp_state <= 3) {
+                        pfds[nfds].fd = wans[i].tcp_fd;
+                        pfds[nfds].events = (wans[i].tcp_state == 3) ? POLLIN : POLLOUT;
+                        pfds[nfds].revents = 0;
+                        pmap[nfds] = i;
+                        nfds++;
+                    }
+                }
+                if (nfds == 0) break;
+                int wait_ms = (int)((deadline - now + 999999LL) / 1000000LL);
+                if (wait_ms < 1) wait_ms = 1;
+                int pr = poll(pfds, (nfds_t)nfds, wait_ms);
+                if (pr <= 0) {
+                    if (pr < 0 && errno == EINTR) continue;
+                    break;
+                }
+                for (int k = 0; k < nfds; k++) {
+                    if (!pfds[k].revents) continue;
+                    wan_source_t *w = &wans[pmap[k]];
+                    if (w->tcp_state == 1) {
+                        int err = 0;
+                        socklen_t el = sizeof(err);
+                        if (getsockopt(w->tcp_fd, SOL_SOCKET, SO_ERROR, &err, &el) < 0 || err != 0) {
+                            close(w->tcp_fd); w->tcp_fd = -1; w->tcp_state = 4; active_tcp--;
+                        } else {
+                            w->tcp_state = 2;
+                        }
+                    } else if (w->tcp_state == 2) {
+                        while (w->req_off < w->req_len) {
+                            ssize_t wr = send(w->tcp_fd, w->req_buf + w->req_off, w->req_len - w->req_off, MSG_NOSIGNAL);
+                            if (wr > 0) w->req_off += (size_t)wr;
+                            else if (wr < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+                            else { close(w->tcp_fd); w->tcp_fd = -1; w->tcp_state = 4; active_tcp--; break; }
+                        }
+                        if (w->tcp_state == 2 && w->req_off >= w->req_len) w->tcp_state = 3;
+                    } else if (w->tcp_state == 3) {
+                        for (;;) {
+                            if (w->resp_len + 1 >= sizeof(w->resp_buf)) {
+                                close(w->tcp_fd); w->tcp_fd = -1; w->tcp_state = 4; active_tcp--; break;
+                            }
+                            ssize_t rr = recv(w->tcp_fd, w->resp_buf + w->resp_len, sizeof(w->resp_buf) - 1 - w->resp_len, 0);
+                            if (rr > 0) w->resp_len += (size_t)rr;
+                            else if (rr == 0) { close(w->tcp_fd); w->tcp_fd = -1; w->tcp_state = 4; active_tcp--; break; }
+                            else if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                            else { close(w->tcp_fd); w->tcp_fd = -1; w->tcp_state = 4; active_tcp--; break; }
+                        }
+                    }
+                }
+            }
+
+            for (int i = 0; i < wcnt; i++) {
+                if (wans[i].tcp_fd >= 0) { close(wans[i].tcp_fd); wans[i].tcp_fd = -1; }
+                if (!wans[i].up || !wans[i].need_geoip || wans[i].resp_len < 16) continue;
+                wans[i].resp_buf[wans[i].resp_len] = '\0';
+                const char *body = strstr(wans[i].resp_buf, "\r\n\r\n");
+                if (body) body += 4;
+                else {
+                    body = strstr(wans[i].resp_buf, "\n\n");
+                    if (body) body += 2;
+                }
+                if (!body) continue;
+                char qip[48] = "", isp[96] = "", org[96] = "", as_raw[96] = "";
+                if (ws_json_extract_str(body, "query", qip, sizeof(qip))) {
+                    snprintf(wans[i].public_ip, sizeof(wans[i].public_ip), "%s", qip);
+                    ws_json_extract_str(body, "isp", isp, sizeof(isp));
+                    ws_json_extract_str(body, "org", org, sizeof(org));
+                    snprintf(wans[i].isp, sizeof(wans[i].isp), "%s", isp[0] ? isp : (org[0] ? org : ""));
+                    if (ws_json_extract_str(body, "as", as_raw, sizeof(as_raw))) {
+                        char *sp = strchr(as_raw, ' ');
+                        if (sp) *sp = '\0';
+                        snprintf(wans[i].asn, sizeof(wans[i].asn), "%s", as_raw);
+                    }
+                    wans[i].ip_checked_at = (int64_t)now_s;
+                }
+            }
+        }
+    }
+
+    /* 3. Build JSON, write atomically to /tmp/dashboard-wan-sources.json, emit to stdout */
+    ws_buf_t out = { .data = (char *)malloc(4096), .len = 0, .cap = 4096 };
+    if (!out.data) return 1;
+    out.data[0] = '\0';
+
+    char numbuf[128];
+    snprintf(numbuf, sizeof(numbuf), "{\"updatedAt\":%lld,\"sources\":{", (long long)now_s);
+    wsb_puts(&out, numbuf);
+
+    int emitted = 0;
+    for (int i = 0; i < wcnt; i++) {
+        if (!wans[i].up) continue;
+        if (emitted > 0) wsb_putc(&out, ',');
+        wsb_put_jstr(&out, wans[i].id);
+        wsb_puts(&out, ":{\"device\":");   wsb_put_jstr(&out, wans[i].dev);
+        wsb_puts(&out, ",\"localIp\":");   wsb_put_jstr(&out, wans[i].local_ip);
+        wsb_puts(&out, ",\"publicIp\":");  wsb_put_jstr(&out, wans[i].public_ip);
+        wsb_puts(&out, ",\"isp\":");       wsb_put_jstr(&out, wans[i].isp);
+        wsb_puts(&out, ",\"asn\":");       wsb_put_jstr(&out, wans[i].asn);
+
+        snprintf(numbuf, sizeof(numbuf), ",\"latencyMs\":%lld.%lld,\"jitterMs\":%lld.%lld,\"lossPct\":%d,\"ipCheckedAt\":%lld}",
+                 (long long)(wans[i].avg_tenths / 10), (long long)(wans[i].avg_tenths % 10),
+                 (long long)(wans[i].jitter_tenths / 10), (long long)(wans[i].jitter_tenths % 10),
+                 wans[i].loss_pct, (long long)wans[i].ip_checked_at);
+        wsb_puts(&out, numbuf);
+        emitted++;
+    }
+    wsb_puts(&out, "}}\n");
+
+    ws_write_atomic(WAN_SOURCES_FILE, out.data, out.len);
+    fwrite(out.data, 1, out.len, stdout);
+    free(out.data);
+    return 0;
+}
+
 static void print_usage(void) {
     fputs(
         "Usage:\n"
         "  dashboard-probe isp <id> <label> <host> [<id2> <label2> <host2> ...]\n"
         "  dashboard-probe ping <ip> [timeout_ms]\n"
-        "  dashboard-probe tcp-batch   (stdin lines: <id> <ip> <port> [http_path])\n",
+        "  dashboard-probe tcp-batch   (stdin lines: <id> <ip> <port> [http_path])\n"
+        "  dashboard-probe wan-sources [--force] [id:dev ...]\n",
         stderr
     );
 }
@@ -1157,6 +2063,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "tcp-batch") == 0) {
         return cmd_tcp_batch();
+    }
+    if (strcmp(argv[1], "wan-sources") == 0) {
+        return cmd_wan_sources(argc, argv);
     }
     print_usage();
     return 1;

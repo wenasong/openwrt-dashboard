@@ -75,7 +75,7 @@ export default defineConfig(({ mode }) => {
   const gitSha = readGitSha()
 
   return {
-    base: './',
+    base: '/dashboard/',
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),
       __GIT_SHA__: JSON.stringify(gitSha),

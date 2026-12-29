@@ -124,13 +124,13 @@ mkdir -p /www/dashboard/agent /www/cgi-bin /etc/dashboard /usr/sbin /usr/share/l
         & scp @ScpOpts "openwrt\native\bin\node-agent" "${Target}:/www/dashboard/agent/node-agent-x86_64"
     }
     if (Test-Path "openwrt\etc\chrony\chrony.conf") {
-        & ssh @SshOpts $Target "[ -d /etc/chrony ]"
+        & ssh @SshOpts $Target "[ -d /etc/chrony ] && ! grep -q 'refclock SHM 0' /etc/chrony/chrony.conf 2>/dev/null"
         if ($LASTEXITCODE -eq 0) {
             & scp @ScpOpts "openwrt\etc\chrony\chrony.conf" "${Target}:/etc/chrony/chrony.conf"
         }
     }
 
-    Write-Host "4/4 Setting permissions, persisting sysupgrade list & reloading uhttpd/rpcd..." -ForegroundColor Cyan
+    Write-Host "4/4 Setting permissions, configuring root / -> /dashboard/, persisting sysupgrade & reloading uhttpd/rpcd..." -ForegroundColor Cyan
     $remoteCmd = @'
 chmod +x /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /www/dashboard/agent/install-agent.sh /www/dashboard/agent/armlogin-agent.py /www/dashboard/agent/armlogin-agent-openwrt.uc
 for f in /usr/sbin/dashboard-api-lua /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /etc/init.d/dashboard-gpsd /etc/chrony/chrony.conf /www/dashboard/agent/install-agent.sh; do
@@ -141,9 +141,28 @@ done
 if [ -f /www/cgi-bin/dashboard-api ] && head -c 2 /www/cgi-bin/dashboard-api 2>/dev/null | grep -q '^#!'; then
   sed -i 's/\r$//' /www/cgi-bin/dashboard-api
 fi
+if [ -f /www/index.html ] && [ ! -f /www/index.html.luci.bak ] && ! grep -q '/dashboard/' /www/index.html 2>/dev/null; then
+  cp /www/index.html /www/index.html.luci.bak
+fi
+cat > /www/index.html <<'EOF'
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
+    <meta http-equiv="refresh" content="0; url=/dashboard/" />
+    <title>OpenWrt Dashboard</title>
+    <style>html,body{margin:0;height:100%;background:#090d16;color:#94a3b8;font-family:system-ui,-apple-system,sans-serif;display:grid;place-items:center}a{color:#38bdf8;text-decoration:none}</style>
+    <script>location.replace('/dashboard/' + location.search + location.hash);</script>
+  </head>
+  <body><a href="/dashboard/">OpenWrt Dashboard</a></body>
+</html>
+EOF
 /etc/init.d/dashboard-client-control enable 2>/dev/null || true
 /etc/init.d/dashboard-schedules enable 2>/dev/null || true
-for p in /www/dashboard /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js; do
+for p in /www/index.html /www/dashboard /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js; do
   grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
 done
 for b in /usr/sbin/dashboard-api-lua /usr/sbin/dashboard-telemetry /usr/sbin/dashboard-probe /usr/sbin/dashboard-gpsd /etc/init.d/dashboard-gpsd; do
@@ -161,12 +180,12 @@ if [ -f /www/dashboard/agent/node-agent-x86_64 ]; then
   chmod +x /www/dashboard/agent/node-agent-x86_64
   chown root:root /www/dashboard/agent/node-agent-x86_64
 fi
-chown -R root:root /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js
+chown -R root:root /www/index.html /www/dashboard /www/favicon.ico /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js
 if [ -x /etc/init.d/dashboard-gpsd ]; then
   /etc/init.d/dashboard-gpsd enable 2>/dev/null || true
   /etc/init.d/dashboard-gpsd restart 2>/dev/null || true
 fi
-rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/ /tmp/dashboard-overview-meta.json
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/ /tmp/dashboard-overview*.json
 /etc/init.d/rpcd restart
 /etc/init.d/uhttpd restart
 sync

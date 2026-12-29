@@ -1,6 +1,53 @@
-import type { NetworkInterface } from '../types/dashboard'
+import type { Mwan3InterfaceStatus, NetworkInterface } from '../types/dashboard'
 
 const WAN_PRIORITY = ['wan', 'wanb', 'wan2', 'wan3', 'wan4', 'wwan']
+
+export function formatWanLabel(
+  input:
+    | string
+    | {
+        id?: string
+        name?: string
+        device?: string
+        protocol?: string
+        transport?: string
+      }
+): string {
+  const id = (typeof input === 'string' ? input : input.id || '').trim().toLowerCase()
+  const name = (typeof input === 'string' ? '' : input.name || '').trim()
+  const device = (typeof input === 'string' ? '' : input.device || '').trim().toLowerCase()
+  const protocol = (typeof input === 'string' ? '' : input.protocol || '').trim().toLowerCase()
+  const transport = (typeof input === 'string' ? '' : input.transport || '').trim().toLowerCase()
+
+  const lteHint = `${id} ${device} ${protocol} ${transport}`
+  if (
+    id === 'wan4' ||
+    id === 'wwan' ||
+    id === 'wwan0' ||
+    device === 'wwan0' ||
+    /\b(modemmanager|qmi|mbim|lte|5g|cellular)\b/.test(lteHint)
+  ) {
+    return 'LTE'
+  }
+  if (id === 'wan' || id === 'wan1') return 'WAN 1'
+  if (id === 'wanb' || id === 'wan2') return 'WAN 2'
+  if (id === 'wan3') return 'WAN 3'
+
+  if (name) return name
+  if (id) return id.toUpperCase()
+  return 'WAN'
+}
+
+export function getUplinkSharePct(
+  iface: Pick<Mwan3InterfaceStatus, 'trafficPercent' | 'sharePct'>
+): number {
+  const raw =
+    typeof iface.sharePct === 'number' && Number.isFinite(iface.sharePct)
+      ? iface.sharePct
+      : Number(iface.trafficPercent || 0)
+  if (!Number.isFinite(raw)) return 0
+  return Math.max(0, Math.min(100, Math.round(raw)))
+}
 
 export function pickActiveWan(interfaces: NetworkInterface[]): NetworkInterface | undefined {
   if (!Array.isArray(interfaces) || interfaces.length === 0) return undefined

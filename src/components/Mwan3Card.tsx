@@ -18,7 +18,7 @@ import type {
   Mwan3InterfaceStatus,
   Mwan3TrackTarget,
 } from '../types/dashboard'
-import { formatMbps, formatShortUptime } from '../utils/format'
+import { formatMbps, formatShortUptime, formatWanLabel, getUplinkSharePct } from '../utils/format'
 import { getLinkTarget, resolveRouterLink } from '../services/routerLinks'
 
 interface Mwan3CardProps {
@@ -137,9 +137,9 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
   const activeIfaces = interfaces.filter((i) => i.active)
   const activeDisplayName =
     activeIfaces.length > 0
-      ? activeIfaces.map((i) => i.name).join(' + ')
+      ? activeIfaces.map((i) => formatWanLabel(i)).join(' + ')
       : mwan3.activeInterface
-        ? mwan3.activeInterface.toUpperCase()
+        ? formatWanLabel(mwan3.activeInterface)
         : 'None'
 
   const mwanLuciHref = resolveRouterLink('/cgi-bin/luci/admin/status/mwan3', routerUrl, luciPaths)
@@ -216,7 +216,8 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
           const isOnline = normStatus === 'online'
           const isMuted = !iface.active && !isOnline
           const tierLabel = getTierLabel(iface, interfaces)
-          const sharePct = Math.max(0, Math.min(100, Math.round(Number(iface.trafficPercent || 0))))
+          const sharePct = getUplinkSharePct(iface)
+          const wanLabel = formatWanLabel(iface)
           const durationLabel =
             isOnline && (iface.onlineSeconds > 0 || iface.uptimeSeconds > 0)
               ? `Up ${formatShortUptime(iface.onlineSeconds || iface.uptimeSeconds)}`
@@ -286,12 +287,13 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
                   </div>
                   <div className="min-w-0">
                     <div className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                      {iface.name}{' '}
+                      {wanLabel}{' '}
                       <span className="font-normal text-slate-500 dark:text-slate-400">
                         · {iface.transport}
                       </span>
                     </div>
                     <div className="font-mono-tabular truncate text-[10.5px] text-slate-500 dark:text-slate-400">
+                      {iface.isp ? `${iface.isp} · ` : ''}
                       {iface.device || '—'} · {iface.protocol || '—'}
                     </div>
                   </div>
@@ -327,6 +329,22 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
 
                 {/* IPv4 & Live RX/TX */}
                 <div className="mt-3 space-y-1.5 rounded-xl bg-slate-900/[0.035] px-2.5 py-2 text-[11px] dark:bg-white/[0.04]">
+                  {iface.publicIp && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Public
+                      </span>
+                      <span
+                        title={iface.asn ? `${iface.isp || ''} (${iface.asn})` : iface.isp || undefined}
+                        className="font-mono-tabular truncate font-semibold text-emerald-700 dark:text-emerald-300"
+                      >
+                        {iface.publicIp}
+                        {typeof iface.latencyMs === 'number' && iface.latencyMs > 0
+                          ? ` · ${Math.round(iface.latencyMs)}ms`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       IPv4
@@ -423,14 +441,18 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
             )
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
-            {activePolicyObj.members.map((m) => (
-              <span
-                key={`${activePolicyObj.name}-${m.interface}`}
-                className="rounded-lg bg-sky-500/12 px-2 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-sky-700 dark:text-sky-300"
-              >
-                {m.interface.toUpperCase()} {m.percent}%
-              </span>
-            ))}
+            {activePolicyObj.members.map((m) => {
+              const matchedIface = interfaces.find((i) => i.id === m.interface)
+              const memberLabel = formatWanLabel(matchedIface ?? m.interface)
+              return (
+                <span
+                  key={`${activePolicyObj.name}-${m.interface}`}
+                  className="rounded-lg bg-sky-500/12 px-2 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-sky-700 dark:text-sky-300"
+                >
+                  {memberLabel} {m.percent}%
+                </span>
+              )
+            })}
           </div>
         </div>
       )}

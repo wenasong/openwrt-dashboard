@@ -87,7 +87,13 @@ export function resolveClientIcon(
   return ICON_MAP[guessed] || Laptop
 }
 
-export function getClientDisplayName(client: Pick<DhcpClient, 'hostname' | 'alias' | 'ip'>): string {
+export function getClientDisplayName(
+  client: Pick<DhcpClient, 'hostname' | 'alias' | 'ip' | 'isStatic' | 'leaseType'>
+): string {
   const alias = client.alias?.trim()
-  return alias || client.hostname || client.ip
+  if (alias) return alias
+  const host = client.hostname?.trim()
+  if (host && host !== '*') return host
+  if (client.isStatic || client.leaseType === 'static') return 'Static Host'
+  return client.ip
 }

@@ -316,7 +316,48 @@ export async function fetchDashboardSnapshot(
       storage: Array.isArray(data.storage) ? data.storage : [],
       interfaces: Array.isArray(data.interfaces) ? data.interfaces : [],
       switchPorts: Array.isArray(data.switchPorts) ? data.switchPorts : [],
-      clients: Array.isArray(data.clients) ? data.clients : [],
+      mwan3: data.mwan3
+        ? {
+            ...data.mwan3,
+            interfaces: Array.isArray(data.mwan3.interfaces)
+              ? data.mwan3.interfaces.map((item) => {
+                  const pct =
+                    typeof item.sharePct === 'number' && Number.isFinite(item.sharePct)
+                      ? item.sharePct
+                      : Number(item.trafficPercent || 0)
+                  return {
+                    ...item,
+                    trafficPercent: pct,
+                    sharePct: pct,
+                  }
+                })
+              : [],
+            policies: Array.isArray(data.mwan3.policies) ? data.mwan3.policies : [],
+          }
+        : undefined,
+      clients: Array.isArray(data.clients)
+        ? data.clients.map((c) => {
+            const isStatic = Boolean(
+              c.isStatic ||
+                c.leaseType === 'static' ||
+                c.leaseExpires === 'Static' ||
+                c.expires === 'Static'
+            )
+            const active =
+              typeof c.active === 'boolean'
+                ? c.active
+                : typeof c.online === 'boolean'
+                  ? c.online
+                  : false
+            return {
+              ...c,
+              active,
+              isStatic,
+              leaseType: c.leaseType || (isStatic ? 'static' : 'dhcp'),
+              leaseExpires: c.leaseExpires || c.expires || (isStatic ? 'Static' : ''),
+            }
+          })
+        : [],
       staticLeases: Array.isArray(data.staticLeases) ? data.staticLeases : [],
       dhcpAccessControl: data.dhcpAccessControl
         ? {

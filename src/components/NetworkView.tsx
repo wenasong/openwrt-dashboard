@@ -57,7 +57,7 @@ import {
   getClientDisplayName,
   resolveClientIcon,
 } from '../utils/deviceIcons'
-import { formatMbps, formatShortUptime, pickActiveWan } from '../utils/format'
+import { formatMbps, formatShortUptime, formatWanLabel, pickActiveWan } from '../utils/format'
 import { DualThroughputChart, Sparkline } from './Charts'
 import { AnimatedNumber, SpeedtestGauge } from './SpeedtestGauge'
 import { Mwan3Card } from './Mwan3Card'
@@ -129,6 +129,7 @@ interface NetworkViewProps {
 type ClientFilter =
   | 'all'
   | 'online'
+  | 'dhcp'
   | 'static'
   | 'blacklisted'
   | 'blocked'
@@ -237,7 +238,9 @@ function getConnectionBadge(client: DhcpClient): {
   }
 
   if (client.connectionType === 'lan') {
-    const baseLabel = `LAN${client.port ? ` Port ${client.port}` : ''}`
+    const baseLabel = client.portLabel
+      ? `LAN ${client.portLabel}`
+      : `LAN${client.port ? ` Port ${client.port}` : ''}`
     const speed = client.linkSpeedMbps ?? 0
     if (speed >= 1000) {
       return {
@@ -495,7 +498,17 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
     Boolean(c.dhcpBlacklisted || blacklistMacSet.has(c.mac.toUpperCase()))
 
   const isClientStatic = (c: DhcpClient) =>
-    !isClientBlacklisted(c) && Boolean(c.staticLease || c.leaseExpires === 'Static Lease')
+    !isClientBlacklisted(c) &&
+    Boolean(
+      c.isStatic ||
+        c.leaseType === 'static' ||
+        c.staticLease ||
+        c.leaseExpires === 'Static' ||
+        c.leaseExpires === 'Static Lease'
+    )
+
+  const isClientManualStatic = (c: DhcpClient) =>
+    Boolean(c.isStatic || c.leaseType === 'static') && !c.staticLease
 
   const openEditModal = (client: DhcpClient) => {
     setEditingClient(client)
@@ -584,6 +597,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
 
   const filteredClients = clients.filter((c) => {
     if (clientFilter === 'online' && !c.active) return false
+    if (clientFilter === 'dhcp' && (isClientStatic(c) || isClientBlacklisted(c))) return false
     if (clientFilter === 'static' && !isClientStatic(c)) return false
     if (clientFilter === 'blacklisted' && !isClientBlacklisted(c)) return false
     if (clientFilter === 'blocked' && c.blocked !== true) return false
@@ -804,6 +818,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
     (c) => (c.linkSpeedMbps ?? 0) > 0 && (c.linkSpeedMbps ?? 0) < 1000
   ).length
   const staticCount = clients.filter(isClientStatic).length
+  const dhcpCount = clients.filter((c) => !isClientStatic(c) && !isClientBlacklisted(c)).length
   const totalWhitelistedCount = staticLeases.length
   const blacklistedCount = blacklistEntries.length
   const blockedCount = clients.filter((c) => c.blocked === true).length
@@ -2179,7 +2194,9 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
                             <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                              {iface.name}
+                              {isWanType || iface.id.toLowerCase() === 'wwan'
+                                ? formatWanLabel(iface)
+                                : iface.name}
                             </h4>
                             <span className="font-mono-tabular rounded-md bg-slate-900/[0.05] px-2 py-0.5 text-[10.5px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
                               {iface.device}
@@ -2404,8 +2421,12 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                   { id: 'all', label: 'All' },
                   { id: 'online', label: 'Online' },
                   {
+                    id: 'dhcp',
+                    label: dhcpCount > 0 ? `DHCP (${dhcpCount})` : 'DHCP',
+                  },
+                  {
                     id: 'static',
-                    label: staticCount > 0 ? `Static / Whitelist (${staticCount})` : 'Static / Whitelist',
+                    label: staticCount > 0 ? `Static (${staticCount})` : 'Static',
                   },
                   {
                     id: 'blacklisted',
@@ -2809,14 +2830,25 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                         <div className="flex flex-col items-start gap-0.5">
                           <span
                             className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold ${
-                              aclMode === 'whitelist'
-                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                : 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
+                              isClientManualStatic(client)
+                                ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                : aclMode === 'whitelist'
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
                             }`}
                           >
                             <Pin className="h-3 w-3" />
-                            {aclMode === 'whitelist' ? 'Whitelisted' : 'Static'}
+                            {isClientManualStatic(client)
+                              ? 'Static'
+                              : aclMode === 'whitelist'
+                                ? 'Whitelisted'
+                                : 'Static'}
                           </span>
+                          {isClientManualStatic(client) && (
+                            <span className="text-[10px] text-slate-400">
+                              Manual IP
+                            </span>
+                          )}
                           {client.staticLeaseIp && client.staticLeaseIp !== client.ip && (
                             <span className="font-mono-tabular text-[10px] text-amber-600 dark:text-amber-400">
                               Bound → {client.staticLeaseIp}

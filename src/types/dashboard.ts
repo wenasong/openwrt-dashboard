@@ -225,6 +225,10 @@ export interface DhcpClient {
   mac: string
   interface: string
   leaseExpires: string
+  expires?: string
+  isStatic?: boolean
+  leaseType?: 'dhcp' | 'static'
+  online?: boolean
   active: boolean
   trusted?: boolean
   blocked?: boolean
@@ -426,6 +430,13 @@ export interface Mwan3InterfaceStatus {
   up: boolean
   active: boolean
   trafficPercent: number
+  sharePct?: number
+  publicIp?: string
+  isp?: string
+  asn?: string
+  latencyMs?: number | null
+  jitterMs?: number | null
+  lossPct?: number | null
   ipv4: string
   gateway: string
   rxMbps: number

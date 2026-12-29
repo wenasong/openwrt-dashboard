@@ -51,7 +51,7 @@ import {
   type TopologyFilter,
   type TopologyOrientation,
 } from '../utils/topologyLayout'
-import { formatMb, formatMbps, formatShortUptime, formatUptime } from '../utils/format'
+import { formatMb, formatMbps, formatShortUptime, formatUptime, getUplinkSharePct } from '../utils/format'
 import { getLinkTarget, resolveRouterLink } from '../services/routerLinks'
 import { getClientDisplayName, resolveClientIcon } from '../utils/deviceIcons'
 
@@ -656,6 +656,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
             ? 2.1
             : 1.75
     const isDashedOffline = edge.tone === 'offline'
+    const isDashedStandby = Boolean(edge.dashed) && !isDashedOffline
 
     return (
       <g key={edge.id} style={{ opacity: isDimmed ? 0.25 : 1, transition: 'opacity 180ms ease' }}>
@@ -665,12 +666,12 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
           fill="none"
           stroke={color}
           strokeWidth={strokeWidth}
-          strokeOpacity={isDashedOffline ? 0.4 : edge.tone === 'standby' ? 0.65 : 0.42}
-          strokeDasharray={isDashedOffline ? '5 5' : undefined}
+          strokeOpacity={isDashedOffline ? 0.4 : isDashedStandby ? 0.72 : edge.tone === 'active' ? 0.55 : 0.42}
+          strokeDasharray={isDashedOffline ? '5 5' : isDashedStandby ? '6 4' : undefined}
           strokeLinecap="round"
         />
         {/* Animated traffic flow overlay for active links (paused during active touch drag/pinch to prevent mobile GPU tile drops) */}
-        {!isDragging && (edge.animated || edge.slowAnimated) && !isDashedOffline && (
+        {!isDragging && (edge.animated || edge.slowAnimated) && !isDashedOffline && !isDashedStandby && (
           <path
             d={edge.path}
             fill="none"
@@ -717,6 +718,12 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     const isHotStandbyUplink =
       node.kind === 'wan-uplink' &&
       (node.uplinkState === 'hot-standby' || node.uplinkState === 'online')
+    const isActiveSource =
+      node.kind === 'internet' && node.internetSource?.sourceState === 'active'
+    const isStandbySource =
+      node.kind === 'internet' &&
+      (node.internetSource?.sourceState === 'hot-standby' ||
+        node.internetSource?.sourceState === 'online')
     const isDisconnectedPort = node.kind === 'unplugged' && node.status !== 'online'
 
     // Border & Surface Accents
@@ -731,10 +738,10 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     } else if (node.kind === 'gateway') {
       cardSurface =
         'border-sky-400/55 bg-gradient-to-br from-white via-sky-50/80 to-indigo-50/70 text-slate-900 shadow-md shadow-sky-500/10 dark:border-sky-400/40 dark:from-slate-900/95 dark:via-sky-950/45 dark:to-indigo-950/45 dark:text-white'
-    } else if (isActiveUplink) {
+    } else if (isActiveUplink || isActiveSource) {
       cardSurface =
         'border-emerald-500/55 bg-gradient-to-br from-emerald-50/90 to-white text-slate-900 shadow-sm shadow-emerald-500/15 ring-1 ring-emerald-500/20 dark:border-emerald-400/50 dark:from-emerald-950/55 dark:to-slate-900/92 dark:text-white'
-    } else if (isHotStandbyUplink) {
+    } else if (isHotStandbyUplink || isStandbySource) {
       cardSurface =
         'border-emerald-500/35 bg-emerald-50/45 text-slate-900 dark:border-emerald-400/35 dark:bg-emerald-950/30 dark:text-slate-100'
     } else if (isDisconnectedPort) {
@@ -748,12 +755,12 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     // Icon badge color
     let iconStyle =
       'bg-sky-500/14 text-sky-600 ring-sky-500/25 dark:text-sky-300'
-    if (isActiveUplink || isHotStandbyUplink) {
+    if (isActiveUplink || isHotStandbyUplink || isActiveSource || isStandbySource) {
       iconStyle = 'bg-emerald-500/16 text-emerald-600 ring-emerald-500/30 dark:text-emerald-300'
     } else if (node.kind === 'internet') {
       iconStyle =
         node.status === 'offline'
-          ? 'bg-rose-500/15 text-rose-600 ring-rose-500/25 dark:text-rose-400'
+          ? 'bg-slate-500/14 text-slate-500 ring-slate-500/20 dark:text-slate-400'
           : 'bg-sky-500/16 text-sky-600 ring-sky-500/30 dark:text-sky-300'
     } else if (node.kind === 'gateway') {
       iconStyle =
@@ -773,7 +780,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     // Status pill color
     let badgeStyle =
       'bg-slate-900/[0.06] text-slate-700 dark:bg-white/[0.09] dark:text-slate-200'
-    if (isActiveUplink || isHotStandbyUplink) {
+    if (isActiveUplink || isHotStandbyUplink || isActiveSource || isStandbySource) {
       badgeStyle =
         'bg-emerald-500/16 text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300'
     } else if (node.status === 'offline') {
@@ -787,7 +794,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     }
 
     const dotClass =
-      isActiveUplink || isHotStandbyUplink
+      isActiveUplink || isHotStandbyUplink || isActiveSource || isStandbySource
         ? 'bg-emerald-500 animate-pulse-dot'
         : node.status === 'online'
           ? 'bg-emerald-500'
@@ -832,71 +839,93 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
         className={`pointer-events-auto group box-border flex cursor-pointer flex-col justify-between rounded-2xl border px-3 py-2 text-left hover:border-sky-400/60 ${cardSurface}`}
       >
           {/* Top Row: Icon + Title/Subtitle + Status Dot */}
-          <div className="flex items-start gap-2">
+          <div className="flex min-w-0 items-start gap-2">
             <div
               className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ring-1 ${iconStyle}`}
             >
               <Icon className="h-3.5 w-3.5" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-1">
-                <span className="truncate text-[11.5px] font-semibold leading-tight">
+              <div className="flex min-w-0 items-center justify-between gap-1.5">
+                <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold leading-tight">
                   {node.title}
                 </span>
                 <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
               </div>
-              <div className="font-mono-tabular mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400">
-                {node.subtitle}
+              <div className="mt-0.5 flex min-w-0 items-center justify-between gap-1.5">
+                <span className="font-mono-tabular min-w-0 flex-1 truncate text-[10px] text-slate-500 dark:text-slate-400">
+                  {node.subtitle}
+                </span>
+                {node.kind === 'wan-uplink' && node.secondaryBadge && (
+                  <span className="font-mono-tabular shrink-0 rounded bg-sky-500/12 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-sky-700 dark:text-sky-300">
+                    {node.secondaryBadge}
+                  </span>
+                )}
               </div>
             </div>
           </div>
 
-          {/* Gateway Extra CPU Line */}
+          {/* Dedicated Mid Row for Internet Source Metrics (prevents badge overlap!) */}
+          {node.kind === 'internet' && node.meta && (
+            <div className="font-mono-tabular truncate text-[9.5px] text-slate-600 dark:text-slate-300">
+              {node.meta}
+            </div>
+          )}
+
+          {/* Dedicated Mid Row for Gateway CPU */}
           {node.kind === 'gateway' && node.gatewayCpuSummary && (
             <div className="font-mono-tabular truncate text-[9.5px] text-slate-600 dark:text-slate-300">
               {node.gatewayCpuSummary}
             </div>
           )}
 
-          {/* WAN Tier Strip */}
+          {/* Dedicated Mid Row for WAN Tier + Metric/Weight */}
           {node.kind === 'wan-uplink' && node.uplinkTierLabel && (
-            <div className="flex items-center justify-between gap-1 text-[9.5px]">
-              <span className="font-mono-tabular truncate font-medium text-slate-500 dark:text-slate-400">
+            <div className="flex min-w-0 items-center justify-between gap-2 text-[9.5px]">
+              <span className="font-mono-tabular min-w-0 truncate font-medium text-slate-600 dark:text-slate-300">
                 {node.uplinkTierLabel}
               </span>
-              {node.secondaryBadge && (
-                <span className="font-mono-tabular shrink-0 rounded bg-sky-500/12 px-1 py-0.2 text-[9px] font-semibold text-sky-700 dark:text-sky-300">
-                  {node.secondaryBadge}
+              {node.uplinkMetricLabel && (
+                <span className="font-mono-tabular shrink-0 text-[9px] font-medium text-slate-500 dark:text-slate-400">
+                  {node.uplinkMetricLabel}
                 </span>
               )}
             </div>
           )}
 
-          {/* Bottom Row: Primary Badge + Meta / Secondary Badge */}
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="flex min-w-0 items-center gap-1">
+          {/* Dedicated Bottom Row: Zero-Overlap Badges & Right-Aligned Meta */}
+          <div className="flex min-w-0 items-center justify-between gap-2 overflow-hidden">
+            <div className="flex min-w-0 shrink-0 items-center gap-1">
               {node.badge && (
                 <span
-                  className={`font-mono-tabular shrink-0 rounded-md px-1.5 py-0.5 text-[9.5px] font-semibold leading-none ${badgeStyle}`}
+                  className={`font-mono-tabular shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[9.5px] font-semibold leading-none ${badgeStyle}`}
                 >
                   {node.badge}
                 </span>
               )}
-              {node.kind !== 'wan-uplink' && node.secondaryBadge && (
-                <span className="font-mono-tabular shrink-0 rounded-md bg-indigo-500/14 px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-indigo-700 dark:text-indigo-300">
+              {node.kind !== 'wan-uplink' && node.kind !== 'internet' && node.secondaryBadge && (
+                <span className="font-mono-tabular shrink-0 whitespace-nowrap rounded-md bg-indigo-500/14 px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-indigo-700 dark:text-indigo-300">
                   {node.secondaryBadge}
                 </span>
               )}
               {node.untrusted && (
-                <span className="shrink-0 rounded-md bg-amber-500/18 px-1 py-0.5 text-[9px] font-bold leading-none text-amber-700 dark:text-amber-300">
+                <span className="shrink-0 whitespace-nowrap rounded-md bg-amber-500/18 px-1 py-0.5 text-[9px] font-bold leading-none text-amber-700 dark:text-amber-300">
                   New
                 </span>
               )}
             </div>
-            {node.meta && (
-              <span className="font-mono-tabular truncate text-[9.5px] text-slate-500 dark:text-slate-400">
-                {node.meta}
-              </span>
+            {node.kind === 'internet' ? (
+              node.secondaryBadge ? (
+                <span className="font-mono-tabular min-w-0 max-w-[116px] truncate rounded-md bg-indigo-500/14 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-indigo-700 dark:text-indigo-300">
+                  {node.secondaryBadge}
+                </span>
+              ) : null
+            ) : (
+              node.meta && (
+                <span className="font-mono-tabular min-w-0 flex-1 truncate text-right text-[9.5px] text-slate-500 dark:text-slate-400">
+                  {node.meta}
+                </span>
+              )
             )}
           </div>
       </div>
@@ -918,32 +947,56 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
     )
 
     if (node.kind === 'internet') {
-      const targets = snapshot.ispHealth?.targets ?? []
+      const src = node.internetSource
+      const targets = src?.isPrimaryActive ? snapshot.ispHealth?.targets ?? [] : []
+      const showLat =
+        src?.latencyMs !== undefined && src.latencyMs !== null && src.latencyMs > 0
+          ? `${Math.round(src.latencyMs)} ms`
+          : src?.stateLabel || '—'
+      const showLoss =
+        src?.lossPct !== undefined && src.lossPct !== null
+          ? `${src.lossPct}% · Jitter ${src.jitterMs !== null && src.jitterMs !== undefined ? src.jitterMs.toFixed(1) : '0.0'}ms`
+          : src?.cellular
+            ? `${src.cellular.accessTech || 'LTE'} · ${src.cellular.signalQuality}%`
+            : '—'
       return (
         <div className="space-y-3">
+          {src && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="rounded-lg bg-emerald-500/15 px-2 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-emerald-700 ring-1 ring-emerald-500/25 dark:text-emerald-300">
+                {src.wanLabel} Source
+              </span>
+              {src.policy && (
+                <span className="rounded-lg bg-indigo-500/12 px-2 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-indigo-700 dark:text-indigo-300">
+                  {src.policy}
+                </span>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-2">
             <div className="glass-inset rounded-xl p-2.5">
               <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Public IP
               </div>
               <div className="font-mono-tabular mt-0.5 truncate text-xs font-semibold text-slate-900 dark:text-white">
-                {snapshot.isp.publicIp || '—'}
+                {src?.publicIp || snapshot.isp.publicIp || '—'}
               </div>
             </div>
             <div className="glass-inset rounded-xl p-2.5">
               <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Avg Latency
+                Latency / State
               </div>
               <div className="font-mono-tabular mt-0.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                {Math.round(snapshot.ispHealth?.avgLatencyMs ?? snapshot.isp.latencyMs)} ms
+                {showLat}
               </div>
             </div>
             <div className="glass-inset rounded-xl p-2.5">
               <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Region / ASN
+                ISP / ASN
               </div>
               <div className="mt-0.5 truncate text-xs font-medium text-slate-800 dark:text-slate-200">
-                {[snapshot.isp.region, snapshot.isp.country].filter(Boolean).join(', ') || '—'}
+                {src?.asn || [snapshot.isp.region, snapshot.isp.country].filter(Boolean).join(', ') || '—'}
               </div>
             </div>
             <div className="glass-inset rounded-xl p-2.5">
@@ -951,8 +1004,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
                 Packet Loss
               </div>
               <div className="font-mono-tabular mt-0.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                {snapshot.ispHealth?.packetLossPercent ?? 0}% · Jitter{' '}
-                {snapshot.ispHealth?.avgJitterMs ?? 0}ms
+                {showLoss}
               </div>
             </div>
           </div>
@@ -1015,7 +1067,7 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
       const m = node.uplink
       const iface = node.wanInterface
       const cell = node.cellular
-      const sharePct = m ? Math.max(0, Math.min(100, Math.round(Number(m.trafficPercent || 0)))) : iface?.status === 'up' ? 100 : 0
+      const sharePct = m ? getUplinkSharePct(m) : iface?.status === 'up' ? 100 : 0
 
       return (
         <div className="space-y-3">
@@ -1648,7 +1700,12 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
                 Status / Lease
               </div>
               <div className="font-mono-tabular mt-0.5 truncate font-semibold text-slate-800 dark:text-slate-200">
-                {c.active ? 'Active' : 'Idle'} · {c.staticLease ? 'Static' : c.leaseExpires || 'DHCP'}
+                {c.active ? 'Active' : 'Idle'} ·{' '}
+                {c.isStatic || c.leaseType === 'static'
+                  ? 'Static IP'
+                  : c.staticLease
+                    ? 'Static Lease'
+                    : c.leaseExpires || 'DHCP'}
               </div>
             </div>
           </div>

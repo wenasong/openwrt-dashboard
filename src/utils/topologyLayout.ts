@@ -10,7 +10,7 @@ import type {
   NtpInfo,
   SwitchPortInfo,
 } from '../types/dashboard'
-import { formatMbps, pickActiveWan } from './format'
+import { formatWanLabel, getUplinkSharePct, pickActiveWan } from './format'
 import { getClientDisplayName } from './deviceIcons'
 
 export type TopologyOrientation = 'LR' | 'TB'
@@ -38,6 +38,22 @@ export interface TopologySwitchChildSummary {
   status: TopologyNodeStatus
 }
 
+export interface TopologyInternetSourceMeta {
+  wanId: string
+  wanLabel: string
+  isp: string
+  publicIp: string
+  asn?: string
+  latencyMs?: number | null
+  jitterMs?: number | null
+  lossPct?: number | null
+  policy?: string
+  isPrimaryActive?: boolean
+  stateLabel: string
+  sourceState: 'active' | 'hot-standby' | 'online' | 'degraded' | 'offline' | 'disabled'
+  cellular?: CellularInfo
+}
+
 export interface TopologyNodeData {
   id: string
   kind: TopologyNodeKind
@@ -50,11 +66,13 @@ export interface TopologyNodeData {
   untrusted?: boolean
   matchedSearch?: boolean
   // Rich entity references for the floating Node Inspector
+  internetSource?: TopologyInternetSourceMeta
   uplink?: Mwan3InterfaceStatus
   wanInterface?: NetworkInterface
   cellular?: CellularInfo
   uplinkState?: 'active' | 'hot-standby' | 'online' | 'degraded' | 'offline' | 'disabled'
   uplinkTierLabel?: string
+  uplinkMetricLabel?: string
   uplinkTransport?: 'wired' | 'wifi' | 'lte' | 'generic'
   gatewayGps?: GpsInfo
   gatewayNtp?: NtpInfo
@@ -89,6 +107,7 @@ export interface TopologyEdge {
   tone: TopologyEdgeTone
   animated?: boolean
   slowAnimated?: boolean
+  dashed?: boolean
   path: string
   labelX: number
   labelY: number
@@ -124,6 +143,7 @@ interface TreeItem {
   edgeTone?: TopologyEdgeTone
   edgeAnimated?: boolean
   edgeSlowAnimated?: boolean
+  edgeDashed?: boolean
   children: TreeItem[]
 }
 
@@ -135,24 +155,24 @@ type PlacedDevice =
 function getNodeSize(kind: TopologyNodeKind): { width: number; height: number } {
   switch (kind) {
     case 'internet':
-      return { width: 224, height: 88 }
+      return { width: 244, height: 100 }
     case 'wan-uplink':
-      return { width: 214, height: 84 }
+      return { width: 244, height: 100 }
     case 'gateway':
-      return { width: 256, height: 106 }
+      return { width: 262, height: 108 }
     case 'switch':
     case 'wifi-band':
-      return { width: 204, height: 78 }
+      return { width: 210, height: 80 }
     case 'server':
     case 'camera':
-      return { width: 210, height: 80 }
+      return { width: 214, height: 82 }
     case 'client-cluster':
-      return { width: 196, height: 72 }
+      return { width: 202, height: 74 }
     case 'unplugged':
-      return { width: 168, height: 64 }
+      return { width: 172, height: 64 }
     case 'client':
     default:
-      return { width: 194, height: 68 }
+      return { width: 200, height: 70 }
   }
 }
 
@@ -163,6 +183,13 @@ export function formatLinkSpeedShort(speedMbps?: number): string {
     return Number.isInteger(gbps) ? `${gbps}G` : `${gbps.toFixed(1)}G`
   }
   return `${speedMbps}M`
+}
+
+function formatCompactRate(mbps: number): string {
+  const safe = Number.isFinite(mbps) ? Math.max(0, mbps) : 0
+  if (safe < 0.001) return '0'
+  if (safe < 1) return `${Math.round(safe * 1000)}k`
+  return `${safe.toFixed(1)}M`
 }
 
 function normalizeWifiBand(rawBand?: string): '6G' | '5G' | '2.4G' | 'Wi-Fi' {
@@ -246,12 +273,24 @@ function matchesSearchQuery(node: TopologyNodeData, query: string): boolean {
   ) {
     return true
   }
+  if (node.internetSource) {
+    if (
+      node.internetSource.isp.toLowerCase().includes(q) ||
+      node.internetSource.publicIp.toLowerCase().includes(q) ||
+      (node.internetSource.asn && node.internetSource.asn.toLowerCase().includes(q)) ||
+      node.internetSource.wanLabel.toLowerCase().includes(q)
+    ) {
+      return true
+    }
+  }
   if (node.uplink) {
     if (
       node.uplink.id.toLowerCase().includes(q) ||
       node.uplink.device.toLowerCase().includes(q) ||
       node.uplink.ipv4.toLowerCase().includes(q) ||
-      node.uplink.transport.toLowerCase().includes(q)
+      node.uplink.transport.toLowerCase().includes(q) ||
+      (node.uplink.isp && node.uplink.isp.toLowerCase().includes(q)) ||
+      (node.uplink.publicIp && node.uplink.publicIp.toLowerCase().includes(q))
     ) {
       return true
     }
@@ -321,12 +360,11 @@ function buildBezierEdge(
     const y1 = source.y + source.height / 2
     const x2 = target.x
     const y2 = target.y + target.height / 2
-    const dx = Math.max(40, (x2 - x1) * 0.5)
+    const dx = Math.max(36, (x2 - x1) * 0.5)
     const cx1 = x1 + dx
     const cy1 = y1
     const cx2 = x2 - dx
     const cy2 = y2
-    // Cubic Bézier midpoint at t = 0.5
     const labelX = 0.125 * x1 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * x2
     const labelY = 0.125 * y1 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * y2
     return {
@@ -340,7 +378,7 @@ function buildBezierEdge(
   const y1 = source.y + source.height
   const x2 = target.x + target.width / 2
   const y2 = target.y
-  const dy = Math.max(36, (y2 - y1) * 0.5)
+  const dy = Math.max(32, (y2 - y1) * 0.5)
   const cx1 = x1
   const cy1 = y1 + dy
   const cx2 = x2
@@ -366,7 +404,17 @@ export function buildTopologyGraph(
   const { orientation, filter, expandedClusters, searchQuery } = options
   const q = searchQuery.trim().toLowerCase()
 
-  const clients = Array.isArray(snapshot.clients) ? snapshot.clients : []
+  const rawClients = Array.isArray(snapshot.clients) ? snapshot.clients : []
+  // Deduplicate clients by IP (or MAC) so static ARP + DHCP entries never render twice
+  const seenClientKey = new Set<string>()
+  const clients: DhcpClient[] = []
+  for (const c of rawClients) {
+    const key = (c.ip || c.mac || '').trim().toLowerCase()
+    if (!key || seenClientKey.has(key)) continue
+    seenClientKey.add(key)
+    clients.push(c)
+  }
+
   const servers = Array.isArray(snapshot.servers) ? snapshot.servers : []
   const cameras = Array.isArray(snapshot.cameras) ? snapshot.cameras : []
   const netInterfaces = Array.isArray(snapshot.interfaces) ? snapshot.interfaces : []
@@ -543,6 +591,13 @@ export function buildTopologyGraph(
   ): TreeItem => {
     const status: TopologyNodeStatus = client.active ? 'online' : 'idle'
     const displayName = getClientDisplayName(client)
+    const isStaticClient = Boolean(
+      client.isStatic ||
+        client.leaseType === 'static' ||
+        client.staticLease ||
+        client.leaseExpires === 'Static' ||
+        client.leaseExpires === 'Static Lease'
+    )
     const rateHint =
       (client.rxKbps ?? 0) > 0 || (client.txKbps ?? 0) > 0
         ? `↓${Math.round(client.rxKbps ?? 0)}k ↑${Math.round(client.txKbps ?? 0)}k`
@@ -555,7 +610,7 @@ export function buildTopologyGraph(
       title: displayName,
       subtitle: client.ip,
       badge: client.portLabel || (client.connectionType === 'wifi' ? client.band || 'Wi-Fi' : 'LAN'),
-      secondaryBadge: client.blocked ? 'Blocked' : client.staticLease ? 'Static' : undefined,
+      secondaryBadge: client.blocked ? 'Blocked' : isStaticClient ? 'Static' : undefined,
       meta: rateHint,
       status,
       untrusted: client.trusted === false,
@@ -587,14 +642,22 @@ export function buildTopologyGraph(
     const isExpanded = expandedClusters.has(clusterId)
     const activeCount = clusterClients.filter((c) => c.active).length
     const untrustedCount = clusterClients.filter((c) => c.trusted === false).length
+    const staticCount = clusterClients.filter(
+      (c) => c.isStatic || c.leaseType === 'static' || c.staticLease
+    ).length
     const clusterNode: TopologyNodeData = {
       id: clusterId,
       kind: 'client-cluster',
       title: clusterTitle,
       subtitle: `${activeCount} active · ${clusterClients.length} total`,
       badge: isExpanded ? 'Collapse' : `+${clusterClients.length}`,
-      secondaryBadge: untrustedCount > 0 ? `${untrustedCount} new` : undefined,
-      meta: isExpanded ? 'Click to collapse group' : 'Click to expand devices',
+      secondaryBadge:
+        untrustedCount > 0
+          ? `${untrustedCount} new`
+          : staticCount > 0
+            ? `${staticCount} static`
+            : undefined,
+      meta: isExpanded ? 'Click to collapse' : 'Click to expand',
       status: activeCount > 0 ? 'online' : 'idle',
       untrusted: untrustedCount > 0,
       clusterClients,
@@ -622,7 +685,6 @@ export function buildTopologyGraph(
     const portEdgeLabel = port.connected ? `${port.label} · ${speedShort}` : `${port.label} · Down`
 
     if (devices.length === 0) {
-      // Show connected empty ports always (unless untrusted filter), and disconnected ports in 'all' view
       const showEmptyPort =
         (port.connected && filter !== 'untrusted') || (!port.connected && filter === 'all')
       if (!showEmptyPort) continue
@@ -634,8 +696,8 @@ export function buildTopologyGraph(
         subtitle: port.connected ? `${port.role} · Linked` : `${port.role} · Disconnected`,
         badge: port.connected ? speedShort : 'No Link',
         meta: port.connected
-          ? `${port.duplex ? `${port.duplex}-duplex` : 'Active link'} · No FDB host`
-          : 'Unplugged RJ45 port',
+          ? `${port.duplex ? `${port.duplex}-duplex` : 'Active link'}`
+          : 'Unplugged RJ45',
         status: port.connected ? 'online' : 'idle',
         port,
       }
@@ -731,7 +793,7 @@ export function buildTopologyGraph(
       title: `L2 Switch (${port.label})`,
       subtitle: `${devices.length} wired hosts · ${speedShort}`,
       badge: `${swOnlineCount}/${devices.length}`,
-      meta: `Auto-inferred via FDB on ${port.label}`,
+      meta: `FDB on ${port.label}`,
       status: swStatus,
       untrusted: devices.some((d) => d.client?.trusted === false),
       port,
@@ -793,7 +855,7 @@ export function buildTopologyGraph(
       title: `Wi-Fi ${bandDisplay}`,
       subtitle: ssid,
       badge: `${activeInBand}/${items.length}`,
-      meta: avgRssi !== undefined ? `Avg RSSI ${avgRssi} dBm` : `${bandDisplay} AP Radio`,
+      meta: avgRssi !== undefined ? `Avg ${avgRssi} dBm` : `${bandDisplay} Radio`,
       status: activeInBand > 0 ? 'online' : 'idle',
       untrusted: allLinked.some((c) => c.trusted === false),
       band,
@@ -838,20 +900,27 @@ export function buildTopologyGraph(
   }
 
   // =========================================================================
-  // Upstream Multi-WAN (mwan3 + LTE Cellular) OR Single/Multi-WAN Fallback
+  // Upstream 1-to-1 Aligned Internet Sources -> Multi-WAN Uplinks -> Gateway
   // =========================================================================
-  const uplinkNodes: {
-    node: TopologyNodeData
-    ispEdgeTone: TopologyEdgeTone
-    ispEdgeAnimated: boolean
+  const uplinkPairs: {
+    sourceNode: TopologyNodeData
+    uplinkNode: TopologyNodeData
+    srcEdgeTone: TopologyEdgeTone
+    srcEdgeAnimated: boolean
+    srcEdgeDashed: boolean
     gwEdgeLabel: string
     gwEdgeTone: TopologyEdgeTone
     gwEdgeAnimated: boolean
+    gwEdgeDashed: boolean
   }[] = []
 
   const cellular = snapshot.cellular?.present ? snapshot.cellular : undefined
 
-  if (snapshot.mwan3?.present && Array.isArray(snapshot.mwan3.interfaces) && snapshot.mwan3.interfaces.length > 0) {
+  if (
+    snapshot.mwan3?.present &&
+    Array.isArray(snapshot.mwan3.interfaces) &&
+    snapshot.mwan3.interfaces.length > 0
+  ) {
     const allMwan = [...snapshot.mwan3.interfaces].sort(
       (a, b) => a.tier - b.tier || a.metric - b.metric || a.id.localeCompare(b.id)
     )
@@ -863,15 +932,22 @@ export function buildTopologyGraph(
           })()
         : allMwan
 
+    const primaryActiveId =
+      filteredMwan.find((m) => Boolean(m.active) && (m.status || '').toLowerCase() === 'online')
+        ?.id ?? filteredMwan[0]?.id
+
     for (const mwan of filteredMwan) {
       const norm = (mwan.status || 'unknown').toLowerCase()
       const isOnline = norm === 'online'
+      const sharePct = getUplinkSharePct(mwan)
       const isActive = Boolean(mwan.active) && isOnline
-      const isHotStandby = !isActive && isOnline && (mwan.role || '').toLowerCase() === 'hot-standby'
+      const isHotStandby =
+        !isActive && isOnline && (mwan.role || '').toLowerCase() === 'hot-standby'
       const transport = classifyUplinkTransport(mwan.transport, mwan.device, mwan.protocol, mwan.id)
       const attachedCellular = transport === 'lte' ? cellular : undefined
+      const wanLabel = formatWanLabel(mwan)
+      const isPrimaryFallback = mwan.id === primaryActiveId && isActive
 
-      // Match corresponding physical WAN switch port if wired
       const matchingWanPort =
         transport === 'wired'
           ? wanPorts.find(
@@ -884,7 +960,7 @@ export function buildTopologyGraph(
           : undefined
 
       const tierLabel = getUplinkTierLabel(mwan, allMwan)
-      const sharePct = Math.max(0, Math.min(100, Math.round(Number(mwan.trafficPercent || 0))))
+      const metricLabel = `M${mwan.metric} · W${mwan.weight}`
 
       const uplinkState: TopologyNodeData['uplinkState'] = isActive
         ? 'active'
@@ -904,8 +980,106 @@ export function buildTopologyGraph(
           ? 'degraded'
           : 'offline'
 
+      // Per-WAN Internet Source Resolution (per-member telemetry -> intelligent fallback)
+      const resolvedIsp =
+        mwan.isp?.trim() ||
+        (attachedCellular?.operatorName?.trim() || '') ||
+        (isPrimaryFallback ? snapshot.isp.provider?.trim() || '' : '') ||
+        (transport === 'wifi'
+          ? 'Wi-Fi Uplink'
+          : transport === 'lte'
+            ? 'Cellular Carrier'
+            : isOnline
+              ? `${wanLabel} ISP`
+              : `${wanLabel} Offline`)
+
+      const resolvedPublicIp =
+        mwan.publicIp?.trim() ||
+        (isPrimaryFallback ? snapshot.isp.publicIp?.trim() || '' : '') ||
+        (attachedCellular?.ipv4?.trim() || '') ||
+        (isOnline ? mwan.ipv4 || 'Probing ISP...' : norm === 'disabled' ? 'Disabled' : 'Offline')
+
+      const resolvedAsn =
+        mwan.asn?.trim() || (isPrimaryFallback ? snapshot.isp.asn?.trim() || undefined : undefined)
+
+      const resolvedLatency =
+        typeof mwan.latencyMs === 'number' && Number.isFinite(mwan.latencyMs) && mwan.latencyMs > 0
+          ? mwan.latencyMs
+          : isPrimaryFallback
+            ? snapshot.ispHealth?.avgLatencyMs ?? (snapshot.isp.latencyMs > 0 ? snapshot.isp.latencyMs : null)
+            : null
+
+      const resolvedJitter =
+        typeof mwan.jitterMs === 'number' && Number.isFinite(mwan.jitterMs)
+          ? mwan.jitterMs
+          : isPrimaryFallback
+            ? snapshot.ispHealth?.avgJitterMs ?? null
+            : null
+
+      const resolvedLoss =
+        typeof mwan.lossPct === 'number' && Number.isFinite(mwan.lossPct)
+          ? mwan.lossPct
+          : isPrimaryFallback
+            ? snapshot.ispHealth?.packetLossPercent ?? null
+            : null
+
+      const sourceStateLabel = isActive
+        ? resolvedLatency !== null
+          ? `${Math.round(resolvedLatency)} ms`
+          : 'Online'
+        : isHotStandby
+          ? 'Hot-Standby'
+          : isOnline
+            ? 'Online'
+            : norm === 'disabled'
+              ? 'Disabled'
+              : 'Offline'
+
+      const sourceMetricsLine =
+        resolvedLoss !== null || resolvedJitter !== null
+          ? `Loss ${resolvedLoss ?? 0}% · Jitter ${resolvedJitter !== null ? resolvedJitter.toFixed(1) : '0.0'}ms`
+          : attachedCellular
+            ? `${attachedCellular.accessTech || 'LTE'} · ${attachedCellular.signalQuality}%${attachedCellular.rsrp !== null ? ` · ${attachedCellular.rsrp} dBm` : ''}`
+            : isOnline
+              ? `${wanLabel} upstream link`
+              : norm === 'disabled'
+                ? 'Uplink paused in mwan3'
+                : 'No upstream carrier'
+
+      const sourceNode: TopologyNodeData = {
+        id: `internet-source-${mwan.id}`,
+        kind: 'internet',
+        title: resolvedIsp,
+        subtitle: resolvedPublicIp,
+        badge: sourceStateLabel,
+        secondaryBadge: resolvedAsn || (isActive ? snapshot.mwan3.activePolicy : wanLabel),
+        meta: sourceMetricsLine,
+        status,
+        uplink: mwan,
+        cellular: attachedCellular,
+        internetSource: {
+          wanId: mwan.id,
+          wanLabel,
+          isp: resolvedIsp,
+          publicIp: resolvedPublicIp,
+          asn: resolvedAsn,
+          latencyMs: resolvedLatency,
+          jitterMs: resolvedJitter,
+          lossPct: resolvedLoss,
+          policy: snapshot.mwan3.activePolicy,
+          isPrimaryActive: isPrimaryFallback,
+          stateLabel: sourceStateLabel,
+          sourceState: uplinkState,
+          cellular: attachedCellular,
+        },
+      }
+      sourceNode.matchedSearch = matchesSearchQuery(sourceNode, q)
+
+      // WAN Uplink Card (Row 4 cleanly separates status pill & device/rate — zero overlap!)
       const badge = isActive
-        ? `Active · ${sharePct}%`
+        ? sharePct > 0
+          ? `Active · ${sharePct}%`
+          : 'Active'
         : isHotStandby
           ? 'Hot-Standby'
           : isOnline
@@ -927,38 +1101,34 @@ export function buildTopologyGraph(
             : undefined
         secondaryBadge = [sig, rsrp].filter(Boolean).join(' · ') || attachedCellular.accessTech || 'LTE'
       } else if (matchingWanPort?.connected) {
-        secondaryBadge = formatLinkSpeedShort(matchingWanPort.speedMbps)
+        secondaryBadge = `${matchingWanPort.label} · ${formatLinkSpeedShort(matchingWanPort.speedMbps)}`
+      } else if (mwan.transport) {
+        secondaryBadge = mwan.transport
       }
 
-      const metaParts: string[] = []
-      if (attachedCellular?.model) {
-        metaParts.push(attachedCellular.model)
-      } else if (mwan.device) {
-        metaParts.push(mwan.device)
-      }
-      if (isActive && (mwan.rxMbps > 0 || mwan.txMbps > 0)) {
-        metaParts.push(`↓${formatMbps(mwan.rxMbps)} ↑${formatMbps(mwan.txMbps)}`)
-      } else {
-        metaParts.push(`M${mwan.metric} · W${mwan.weight}`)
-      }
+      const compactRate =
+        isOnline && (mwan.rxMbps > 0 || mwan.txMbps > 0)
+          ? `${mwan.device || wanLabel} · ↓${formatCompactRate(mwan.rxMbps)} ↑${formatCompactRate(mwan.txMbps)}`
+          : attachedCellular?.model || mwan.device || mwan.protocol || '—'
 
-      const node: TopologyNodeData = {
+      const uplinkNode: TopologyNodeData = {
         id: `uplink-${mwan.id}`,
         kind: 'wan-uplink',
-        title: mwan.name || mwan.id.toUpperCase(),
-        subtitle: mwan.ipv4 || (attachedCellular?.operatorName || mwan.transport || mwan.protocol),
+        title: wanLabel,
+        subtitle: mwan.ipv4 || (attachedCellular?.operatorName || mwan.protocol || 'No IPv4'),
         badge,
         secondaryBadge,
-        meta: metaParts.join(' · '),
+        meta: compactRate,
         status,
         uplink: mwan,
         cellular: attachedCellular,
         port: matchingWanPort,
         uplinkState,
         uplinkTierLabel: tierLabel,
+        uplinkMetricLabel: metricLabel,
         uplinkTransport: transport,
       }
-      node.matchedSearch = matchesSearchQuery(node, q)
+      uplinkNode.matchedSearch = matchesSearchQuery(uplinkNode, q)
 
       const edgeTone: TopologyEdgeTone = isActive
         ? 'active'
@@ -968,25 +1138,32 @@ export function buildTopologyGraph(
             ? 'fast'
             : 'offline'
 
+      const isDashedStandby = isHotStandby || (!isActive && isOnline)
+
       const gwEdgeLabel = isActive
-        ? `T${mwan.tier} · ${sharePct}%`
+        ? sharePct > 0
+          ? `T${mwan.tier} · ${sharePct}%`
+          : `T${mwan.tier} · Active`
         : isHotStandby
           ? `T${mwan.tier} · Standby`
           : isOnline
             ? `T${mwan.tier} · Online`
             : `T${mwan.tier} · ${norm === 'disabled' ? 'Paused' : 'Down'}`
 
-      uplinkNodes.push({
-        node,
-        ispEdgeTone: edgeTone,
-        ispEdgeAnimated: isActive,
+      uplinkPairs.push({
+        sourceNode,
+        uplinkNode,
+        srcEdgeTone: edgeTone,
+        srcEdgeAnimated: isActive,
+        srcEdgeDashed: isDashedStandby || edgeTone === 'offline',
         gwEdgeLabel,
         gwEdgeTone: edgeTone,
         gwEdgeAnimated: isActive,
+        gwEdgeDashed: isDashedStandby || edgeTone === 'offline',
       })
     }
   } else {
-    // Non-mwan3 generic OpenWrt fallback: build uplink node(s) from snapshot.interfaces
+    // Non-mwan3 generic OpenWrt fallback: 1-to-1 Source -> WAN interface(s)
     const wanIfaces = netInterfaces.filter(
       (i) => i.id.toLowerCase().startsWith('wan') || i.id.toLowerCase() === 'wwan'
     )
@@ -998,21 +1175,65 @@ export function buildTopologyGraph(
       const isUp = iface.status === 'up'
       const transport = classifyUplinkTransport(iface.name, iface.device, iface.protocol, iface.id)
       const attachedCellular = transport === 'lte' ? cellular : undefined
+      const wanLabel = formatWanLabel(iface)
       const matchingWanPort = idx === 0 ? wanPorts[0] : wanPorts[idx]
+      const isPrimary = idx === 0
 
-      const node: TopologyNodeData = {
+      const sourceIsp =
+        (isPrimary && snapshot.isp.provider) ||
+        attachedCellular?.operatorName ||
+        (isUp ? `${wanLabel} ISP` : `${wanLabel} Offline`)
+      const sourceIp =
+        (isPrimary && snapshot.isp.publicIp) || iface.ipv4 || (isUp ? 'WAN Uplink' : 'Offline')
+      const sourceLat = isPrimary
+        ? snapshot.ispHealth?.avgLatencyMs ?? (snapshot.isp.latencyMs > 0 ? snapshot.isp.latencyMs : null)
+        : null
+
+      const sourceNode: TopologyNodeData = {
+        id: `internet-source-${iface.id}`,
+        kind: 'internet',
+        title: sourceIsp,
+        subtitle: sourceIp,
+        badge: !isUp ? 'Offline' : sourceLat !== null ? `${Math.round(sourceLat)} ms` : 'Online',
+        secondaryBadge: isPrimary ? snapshot.isp.asn || wanLabel : wanLabel,
+        meta:
+          isPrimary && snapshot.ispHealth
+            ? `Loss ${snapshot.ispHealth.packetLossPercent}% · Jitter ${snapshot.ispHealth.avgJitterMs}ms`
+            : isUp
+              ? `${wanLabel} upstream`
+              : 'Disconnected',
+        status: isUp ? 'online' : 'offline',
+        cellular: attachedCellular,
+        internetSource: {
+          wanId: iface.id,
+          wanLabel,
+          isp: sourceIsp,
+          publicIp: sourceIp,
+          asn: isPrimary ? snapshot.isp.asn : undefined,
+          latencyMs: sourceLat,
+          jitterMs: isPrimary ? snapshot.ispHealth?.avgJitterMs ?? null : null,
+          lossPct: isPrimary ? snapshot.ispHealth?.packetLossPercent ?? null : null,
+          isPrimaryActive: isPrimary,
+          stateLabel: isUp ? 'Online' : 'Offline',
+          sourceState: isUp ? 'active' : 'offline',
+          cellular: attachedCellular,
+        },
+      }
+      sourceNode.matchedSearch = matchesSearchQuery(sourceNode, q)
+
+      const uplinkNode: TopologyNodeData = {
         id: `uplink-${iface.id}`,
         kind: 'wan-uplink',
-        title: iface.name || iface.id.toUpperCase(),
+        title: wanLabel,
         subtitle: iface.ipv4 || iface.protocol || 'WAN',
         badge: isUp ? 'Active' : 'Down',
         secondaryBadge: attachedCellular
           ? `${attachedCellular.signalQuality}%${attachedCellular.rsrp !== null ? ` · ${attachedCellular.rsrp} dBm` : ''}`
           : matchingWanPort?.connected
-            ? formatLinkSpeedShort(matchingWanPort.speedMbps)
-            : undefined,
+            ? `${matchingWanPort.label} · ${formatLinkSpeedShort(matchingWanPort.speedMbps)}`
+            : iface.device,
         meta: isUp
-          ? `↓${formatMbps(iface.rxMbps)} ↑${formatMbps(iface.txMbps)}`
+          ? `${iface.device || wanLabel} · ↓${formatCompactRate(iface.rxMbps)} ↑${formatCompactRate(iface.txMbps)}`
           : iface.device || 'Disconnected',
         status: isUp ? 'online' : 'offline',
         wanInterface: iface,
@@ -1022,17 +1243,20 @@ export function buildTopologyGraph(
         uplinkTierLabel: idx === 0 ? 'Primary WAN' : 'Secondary WAN',
         uplinkTransport: transport,
       }
-      node.matchedSearch = matchesSearchQuery(node, q)
+      uplinkNode.matchedSearch = matchesSearchQuery(uplinkNode, q)
 
-      uplinkNodes.push({
-        node,
-        ispEdgeTone: isUp ? 'active' : 'offline',
-        ispEdgeAnimated: isUp,
+      uplinkPairs.push({
+        sourceNode,
+        uplinkNode,
+        srcEdgeTone: isUp ? 'active' : 'offline',
+        srcEdgeAnimated: isUp,
+        srcEdgeDashed: !isUp,
         gwEdgeLabel: isUp
-          ? `WAN · ${formatLinkSpeedShort(matchingWanPort?.speedMbps || 1000)}`
-          : 'WAN · Down',
+          ? `${wanLabel} · ${formatLinkSpeedShort(matchingWanPort?.speedMbps || 1000)}`
+          : `${wanLabel} · Down`,
         gwEdgeTone: isUp ? 'active' : 'offline',
         gwEdgeAnimated: isUp,
+        gwEdgeDashed: !isUp,
       })
     }
   }
@@ -1043,7 +1267,9 @@ export function buildTopologyGraph(
   const memPct = Math.round((snapshot.memory.usedMb / Math.max(snapshot.memory.totalMb, 1)) * 100)
   const cpuShort = shortenCpuModel(snapshot.system.cpuModel)
   const cpuTopology = `${snapshot.system.cpuCores}C/${snapshot.system.cpuThreads || snapshot.system.cpuCores}T`
-  const cpuSummary = cpuShort ? `${cpuShort} · ${cpuTopology}` : `${snapshot.system.cpuArch || 'OpenWrt'} · ${cpuTopology}`
+  const cpuSummary = cpuShort
+    ? `${cpuShort} · ${cpuTopology}`
+    : `${snapshot.system.cpuArch || 'OpenWrt'} · ${cpuTopology}`
   const ntpBadge = snapshot.ntp?.present
     ? snapshot.ntp.isStratum1
       ? 'GNSS S1'
@@ -1071,41 +1297,12 @@ export function buildTopologyGraph(
   gatewayNode.matchedSearch = matchesSearchQuery(gatewayNode, q)
 
   // =========================================================================
-  // ISP / Internet Cloud Node
+  // Deterministic 3-Zone Paired Sources -> Uplinks -> Gateway -> Downstream Tree
   // =========================================================================
-  const anyUplinkOnline = uplinkNodes.some((u) => u.node.status === 'online')
-  const ispHealthStatus = snapshot.ispHealth?.overallStatus
-  const internetStatus: TopologyNodeStatus =
-    !anyUplinkOnline || ispHealthStatus === 'down'
-      ? 'offline'
-      : ispHealthStatus === 'degraded'
-        ? 'degraded'
-        : 'online'
-
-  const internetNode: TopologyNodeData = {
-    id: 'internet-isp',
-    kind: 'internet',
-    title: snapshot.isp.provider || 'Internet / ISP',
-    subtitle: snapshot.isp.publicIp || 'Public WAN',
-    badge:
-      internetStatus === 'offline'
-        ? 'OFFLINE'
-        : `${Math.round(snapshot.ispHealth?.avgLatencyMs ?? snapshot.isp.latencyMs)} ms`,
-    secondaryBadge: snapshot.mwan3?.present ? snapshot.mwan3.activePolicy : undefined,
-    meta:
-      snapshot.ispHealth !== undefined
-        ? `Loss ${snapshot.ispHealth.packetLossPercent}% · Jitter ${snapshot.ispHealth.avgJitterMs}ms`
-        : [snapshot.isp.region, snapshot.isp.country].filter(Boolean).join(', ') || 'Upstream Cloud',
-    status: internetStatus,
-  }
-  internetNode.matchedSearch = matchesSearchQuery(internetNode, q)
-
-  // =========================================================================
-  // Deterministic 3-Zone Diamond + Downstream Tree Layout (LR and TB)
-  // =========================================================================
-  const LEVEL_GAP = orientation === 'LR' ? 118 : 96
+  const LEVEL_GAP = orientation === 'LR' ? 112 : 92
+  const SOURCE_GAP = orientation === 'LR' ? 68 : 62
   const SIBLING_GAP = orientation === 'LR' ? 18 : 22
-  const UPLINK_GAP = orientation === 'LR' ? 16 : 20
+  const UPLINK_GAP = orientation === 'LR' ? 18 : 22
   const PADDING = 48
 
   const subtreeSpan = new Map<string, number>()
@@ -1137,24 +1334,23 @@ export function buildTopologyGraph(
   const uplinkSize = getNodeSize('wan-uplink')
   const gwSize = getNodeSize('gateway')
 
+  const pairItemCross = Math.max(
+    orientation === 'LR' ? ispSize.height : ispSize.width,
+    orientation === 'LR' ? uplinkSize.height : uplinkSize.width
+  )
   const upstreamSpan =
-    uplinkNodes.length > 0
-      ? uplinkNodes.length * (orientation === 'LR' ? uplinkSize.height : uplinkSize.width) +
-        (uplinkNodes.length - 1) * UPLINK_GAP
-      : orientation === 'LR'
-        ? ispSize.height
-        : ispSize.width
+    uplinkPairs.length > 0
+      ? uplinkPairs.length * pairItemCross + (uplinkPairs.length - 1) * UPLINK_GAP
+      : pairItemCross
 
-  const ispOwnSpan = orientation === 'LR' ? ispSize.height : ispSize.width
   const gwOwnSpan = orientation === 'LR' ? gwSize.height : gwSize.width
-  const totalCrossSpan = Math.max(ispOwnSpan, upstreamSpan, gwOwnSpan, downstreamChildrenSpan)
+  const totalCrossSpan = Math.max(upstreamSpan, gwOwnSpan, downstreamChildrenSpan)
 
-  // Compute max primary dimension per depth level (0=ISP, 1=Uplinks, 2=Gateway, 3+=Downstream)
-  const hasUplinks = uplinkNodes.length > 0
-  const gwDepth = hasUplinks ? 2 : 1
+  const hasUplinks = uplinkPairs.length > 0
+  const gwDepth = hasUplinks ? 2 : 0
   const maxDimByDepth = new Map<number, number>()
-  maxDimByDepth.set(0, orientation === 'LR' ? ispSize.width : ispSize.height)
   if (hasUplinks) {
+    maxDimByDepth.set(0, orientation === 'LR' ? ispSize.width : ispSize.height)
     maxDimByDepth.set(1, orientation === 'LR' ? uplinkSize.width : uplinkSize.height)
   }
   maxDimByDepth.set(gwDepth, orientation === 'LR' ? gwSize.width : gwSize.height)
@@ -1174,9 +1370,11 @@ export function buildTopologyGraph(
   const maxDepth = Math.max(...Array.from(maxDimByDepth.keys()), gwDepth)
   for (let d = 0; d <= maxDepth; d++) {
     depthOffsets.set(d, cursor)
-    cursor += (maxDimByDepth.get(d) ?? 190) + LEVEL_GAP
+    const gap = d === 0 && hasUplinks ? SOURCE_GAP : LEVEL_GAP
+    cursor += (maxDimByDepth.get(d) ?? 190) + gap
   }
-  const totalPrimary = cursor - LEVEL_GAP + PADDING
+  const lastGap = maxDepth === 0 && hasUplinks ? SOURCE_GAP : LEVEL_GAP
+  const totalPrimary = cursor - lastGap + PADDING
 
   const positionedNodes: PositionedTopologyNode[] = []
   const nodeById = new Map<string, PositionedTopologyNode>()
@@ -1187,6 +1385,7 @@ export function buildTopologyGraph(
     tone: TopologyEdgeTone
     animated?: boolean
     slowAnimated?: boolean
+    dashed?: boolean
   }[] = []
 
   const placeSingle = (
@@ -1222,41 +1421,33 @@ export function buildTopologyGraph(
 
   const midCross = totalCrossSpan / 2
 
-  // Depth 0: ISP / Cloud
-  placeSingle(internetNode, 0, midCross)
-
-  // Depth 1: Multi-WAN Uplinks
+  // Depth 0 (Internet Sources) + Depth 1 (Multi-WAN Uplinks), aligned 1-to-1!
   if (hasUplinks) {
-    const itemCross = orientation === 'LR' ? uplinkSize.height : uplinkSize.width
-    let uplinkCursor = midCross - upstreamSpan / 2
-    for (const u of uplinkNodes) {
-      placeSingle(u.node, 1, uplinkCursor + itemCross / 2)
+    let pairCursor = midCross - upstreamSpan / 2
+    for (const pair of uplinkPairs) {
+      const center = pairCursor + pairItemCross / 2
+      placeSingle(pair.sourceNode, 0, center)
+      placeSingle(pair.uplinkNode, 1, center)
       rawEdges.push({
-        sourceId: internetNode.id,
-        targetId: u.node.id,
-        tone: u.ispEdgeTone,
-        animated: u.ispEdgeAnimated,
+        sourceId: pair.sourceNode.id,
+        targetId: pair.uplinkNode.id,
+        tone: pair.srcEdgeTone,
+        animated: pair.srcEdgeAnimated,
+        dashed: pair.srcEdgeDashed,
       })
       rawEdges.push({
-        sourceId: u.node.id,
+        sourceId: pair.uplinkNode.id,
         targetId: gatewayNode.id,
-        label: u.gwEdgeLabel,
-        tone: u.gwEdgeTone,
-        animated: u.gwEdgeAnimated,
+        label: pair.gwEdgeLabel,
+        tone: pair.gwEdgeTone,
+        animated: pair.gwEdgeAnimated,
+        dashed: pair.gwEdgeDashed,
       })
-      uplinkCursor += itemCross + UPLINK_GAP
+      pairCursor += pairItemCross + UPLINK_GAP
     }
-  } else {
-    rawEdges.push({
-      sourceId: internetNode.id,
-      targetId: gatewayNode.id,
-      label: 'WAN',
-      tone: internetStatus === 'offline' ? 'offline' : 'active',
-      animated: internetStatus !== 'offline',
-    })
   }
 
-  // Depth 2 (or 1): Router Gateway Hub
+  // Depth 2: Router Gateway Hub
   placeSingle(gatewayNode, gwDepth, midCross)
 
   // Depth 3+: Downstream recursive tree
@@ -1281,6 +1472,7 @@ export function buildTopologyGraph(
           tone: ch.edgeTone ?? 'gigabit',
           animated: ch.edgeAnimated,
           slowAnimated: ch.edgeSlowAnimated,
+          dashed: ch.edgeDashed,
         })
         placeDownstreamTree(ch, depth + 1, childOffset)
         childOffset += chSpan + SIBLING_GAP
@@ -1298,6 +1490,7 @@ export function buildTopologyGraph(
       tone: ch.edgeTone ?? 'gigabit',
       animated: ch.edgeAnimated,
       slowAnimated: ch.edgeSlowAnimated,
+      dashed: ch.edgeDashed,
     })
     placeDownstreamTree(ch, gwDepth + 1, downOffset)
     downOffset += chSpan + SIBLING_GAP
@@ -1318,6 +1511,7 @@ export function buildTopologyGraph(
       tone: raw.tone,
       animated: raw.animated,
       slowAnimated: raw.slowAnimated,
+      dashed: raw.dashed,
       path: geom.path,
       labelX: geom.labelX,
       labelY: geom.labelY,
@@ -1330,8 +1524,8 @@ export function buildTopologyGraph(
   const summary: TopologySummary = {
     onlineUplinks: snapshot.mwan3?.present
       ? snapshot.mwan3.onlineCount
-      : uplinkNodes.filter((u) => u.node.status === 'online').length,
-    totalUplinks: snapshot.mwan3?.present ? snapshot.mwan3.totalCount : uplinkNodes.length,
+      : uplinkPairs.filter((u) => u.uplinkNode.status === 'online').length,
+    totalUplinks: snapshot.mwan3?.present ? snapshot.mwan3.totalCount : uplinkPairs.length,
     connectedPorts: lanPorts.filter((p) => p.connected).length,
     totalLanPorts: lanPorts.length,
     inferredSwitches,
