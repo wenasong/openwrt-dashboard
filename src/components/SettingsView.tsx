@@ -91,14 +91,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Router API Connection Settings */}
-      <form onSubmit={handleSave} className="glass-panel rounded-3xl p-5 sm:p-6">
+      <form onSubmit={handleSave} className="glass-panel rounded-3xl p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
-              <Wifi className="h-5 w-5" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-600 ring-1 ring-sky-500/25 dark:text-sky-400">
+              <Wifi className="h-4.5 w-4.5" />
             </div>
             <div>
-              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
                 OpenWrt API Connection
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -113,7 +113,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-sky-500"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-sky-500 active:scale-[0.98]"
           >
             {savedNotice ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
             {savedNotice ? 'Saved' : 'Save Settings'}
@@ -122,21 +122,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
           <label className="block text-xs">
-            <span className="font-semibold text-slate-600 dark:text-slate-300">OpenWrt Router URL</span>
+            <span className="font-semibold text-slate-700 dark:text-slate-200">
+              OpenWrt Router URL
+            </span>
             <input
               value={draft.routerUrl}
               onChange={(e) => setDraft({ ...draft, routerUrl: e.target.value })}
               placeholder="http://192.168.1.1"
-              className="font-mono-tabular mt-1.5 w-full rounded-xl border border-slate-200 bg-white/80 px-3 py-2 text-xs outline-none focus:border-sky-400 dark:border-white/10 dark:bg-white/[0.06]"
+              className="font-mono-tabular mt-1.5 h-9 w-full rounded-xl border border-slate-200/90 bg-white/85 px-3 text-xs text-slate-900 placeholder:text-slate-400 outline-none transition-all focus:border-sky-400 focus:ring-2 focus:ring-sky-500/15 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-100 dark:placeholder:text-slate-500"
             />
           </label>
 
           <label className="block text-xs">
-            <span className="font-semibold text-slate-600 dark:text-slate-300">Refresh Interval</span>
+            <span className="font-semibold text-slate-700 dark:text-slate-200">
+              Refresh Interval
+            </span>
             <select
               value={draft.pollIntervalMs}
               onChange={(e) => setDraft({ ...draft, pollIntervalMs: Number(e.target.value) })}
-              className="font-mono-tabular mt-1.5 w-full rounded-xl border border-slate-200 bg-white/80 px-3 py-2 text-xs outline-none focus:border-sky-400 dark:border-white/10 dark:bg-slate-900"
+              className="font-mono-tabular mt-1.5 h-9 w-full rounded-xl border border-slate-200/90 bg-white/85 px-3 text-xs text-slate-900 outline-none transition-all focus:border-sky-400 focus:ring-2 focus:ring-sky-500/15 dark:border-white/10 dark:bg-slate-900 dark:text-slate-100"
             >
               <option value={2000}>Every 2 seconds</option>
               <option value={3000}>Every 3 seconds</option>
@@ -148,7 +152,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* Editable Quick Apps */}
         <div className="mt-6 border-t border-slate-200/70 pt-5 dark:border-white/10">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex items-center justify-between gap-2">
             <div>
               <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Quick Services Dock URLs
@@ -162,7 +166,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onClick={() =>
                 setDraft({ ...draft, quickApps: buildDefaultQuickApps(currentOrigin, luciPaths) })
               }
-              className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-900/5 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-200"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/75 px-3 text-xs font-semibold text-slate-600 transition-colors hover:border-sky-400/50 hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white"
             >
               <RotateCcw className="h-3.5 w-3.5" /> Reset Defaults
             </button>
@@ -175,7 +179,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                     {app.name}
                   </div>
-                  <div className="truncate text-[10.5px] text-slate-400">{app.subtitle}</div>
+                  <div className="truncate text-[10.5px] text-slate-500 dark:text-slate-400">
+                    {app.subtitle}
+                  </div>
                 </div>
                 <input
                   value={app.url}
@@ -184,7 +190,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     nextApps[idx] = { ...app, url: e.target.value }
                     setDraft({ ...draft, quickApps: nextApps })
                   }}
-                  className="font-mono-tabular w-full rounded-xl border border-slate-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] outline-none focus:border-sky-400 dark:border-white/10 dark:bg-white/[0.06]"
+                  className="font-mono-tabular h-8 w-full rounded-xl border border-slate-200/85 bg-white/85 px-2.5 text-[11px] text-slate-900 outline-none transition-all focus:border-sky-400 focus:ring-2 focus:ring-sky-500/15 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-100"
                 />
               </div>
             ))}
@@ -193,14 +199,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </form>
 
       {/* Alerts & Webhook Notifications Card */}
-      <form onSubmit={handleSaveAlerts} className="glass-panel rounded-3xl p-5 sm:p-6">
+      <form onSubmit={handleSaveAlerts} className="glass-panel rounded-3xl p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
-              <Bell className="h-5 w-5" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-600 ring-1 ring-amber-500/25 dark:text-amber-400">
+              <Bell className="h-4.5 w-4.5" />
             </div>
             <div>
-              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
                 Thermal &amp; Offline Alerts (Cron Webhook)
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -427,7 +433,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               disabled={testingAlert}
               onClick={() => void handleTestAlert()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-sky-400/50 hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3.5 text-xs font-semibold text-slate-700 transition-colors hover:border-sky-400/50 hover:text-sky-600 disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/10 dark:hover:text-sky-400"
             >
               <Send className="h-3.5 w-3.5" />
               {testingAlert ? 'Sending...' : 'Send Test'}
@@ -435,7 +441,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="submit"
               disabled={savingAlerts}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-amber-500"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Save className="h-3.5 w-3.5" />
               {savingAlerts ? 'Saving...' : 'Save Alerts'}
@@ -445,14 +451,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </form>
 
       {/* Backup & Restore Card */}
-      <section className="glass-panel rounded-3xl p-5 sm:p-6">
+      <section className="glass-panel rounded-3xl p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-              <Download className="h-5 w-5" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-600 ring-1 ring-emerald-500/25 dark:text-emerald-400">
+              <Download className="h-4.5 w-4.5" />
             </div>
             <div>
-              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
                 Backup &amp; Restore Configuration
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -470,7 +476,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 await onExportBackup()
                 setExporting(false)
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100"
             >
               <Download className="h-3.5 w-3.5" />
               {exporting ? 'Exporting...' : 'Export JSON'}
@@ -502,7 +508,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               type="button"
               disabled={importing}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-sky-400/50 hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 px-3.5 text-xs font-semibold text-slate-700 transition-colors hover:border-sky-400/50 hover:text-sky-600 disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/10 dark:hover:text-sky-400"
             >
               <Upload className="h-3.5 w-3.5" />
               {importing ? 'Restoring...' : 'Restore JSON'}
@@ -517,13 +523,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* Deploy onto OpenWrt Router Card */}
-      <section className="glass-panel rounded-3xl p-5 sm:p-6">
+      <section className="glass-panel rounded-3xl p-4 sm:p-5">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
-            <Terminal className="h-5 w-5" />
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-600 ring-1 ring-indigo-500/25 dark:text-indigo-400">
+            <Terminal className="h-4.5 w-4.5" />
           </div>
           <div>
-            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+            <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
               Deploy Directly to OpenWrt ({currentHost})
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -532,12 +538,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl bg-slate-900 px-4 py-3 font-mono-tabular text-xs text-sky-300">
-          <code>{deployCmd}</code>
+        <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-slate-950/90 px-4 py-3 font-mono-tabular text-xs text-sky-300">
+          <code className="overflow-x-auto">{deployCmd}</code>
           <button
             type="button"
             onClick={copyDeploy}
-            className="shrink-0 rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
+            aria-label="Copy deploy command"
+            className="shrink-0 rounded-lg bg-white/10 p-1.5 text-white transition-colors hover:bg-white/20"
           >
             {copiedDeploy ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
           </button>
@@ -548,7 +555,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             href={standaloneUrl}
             target={standaloneTarget}
             rel={standaloneTarget === '_blank' ? 'noreferrer' : undefined}
-            className="glass-inset block rounded-2xl p-3.5 transition-colors hover:border-sky-400/40"
+            className="glass-inset block rounded-2xl p-3.5 transition-all hover:-translate-y-0.5 hover:border-sky-400/50"
           >
             <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
               <Server className="h-3.5 w-3.5 text-sky-500" /> Standalone URL
@@ -561,7 +568,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             href={luciOverviewUrl}
             target={luciOverviewTarget}
             rel={luciOverviewTarget === '_blank' ? 'noreferrer' : undefined}
-            className="glass-inset block rounded-2xl p-3.5 transition-colors hover:border-sky-400/40"
+            className="glass-inset block rounded-2xl p-3.5 transition-all hover:-translate-y-0.5 hover:border-sky-400/50"
           >
             <div className="font-semibold text-slate-800 dark:text-slate-100">Inside OpenWrt LuCI</div>
             <p className="font-mono-tabular mt-1 text-[11px] text-sky-600 hover:underline dark:text-sky-400">

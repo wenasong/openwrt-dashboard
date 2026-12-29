@@ -105,23 +105,31 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Live Aggregate WAN Chart */}
-      <section className="glass-panel rounded-3xl p-5 sm:p-6">
+      <section className="glass-panel rounded-3xl p-4 sm:p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-              Real-Time WAN Traffic
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Router Up <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">{formatShortUptime(snapshot.system.uptimeSeconds)}</span>
-              {wanIface && (
-                <>
-                  {' '}· {wanIface.name} Up{' '}
-                  <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
-                    {formatShortUptime(wanIface.uptimeSeconds)}
-                  </span>
-                </>
-              )}
-            </p>
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-500/18 to-indigo-500/15 text-sky-600 ring-1 ring-sky-500/25 dark:text-sky-400">
+              <Activity className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
+                Real-Time WAN Traffic
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Router Up{' '}
+                <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
+                  {formatShortUptime(snapshot.system.uptimeSeconds)}
+                </span>
+                {wanIface && (
+                  <>
+                    {' '}· {wanIface.name} Up{' '}
+                    <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
+                      {formatShortUptime(wanIface.uptimeSeconds)}
+                    </span>
+                  </>
+                )}
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-4 text-xs">
             <span className="flex items-center gap-1.5 font-medium text-sky-600 dark:text-sky-400">
@@ -143,24 +151,24 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
 
       {/* ISP Health Monitor (Multi-Target Latency, Jitter, Loss & WAN Events) */}
       {snapshot.ispHealth && (
-        <section className="glass-panel rounded-3xl p-5 sm:p-6">
+        <section className="glass-panel rounded-3xl p-4 sm:p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
-                <Globe className="h-5 w-5" />
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-600 ring-1 ring-sky-500/25 dark:text-sky-400">
+                <Globe className="h-4.5 w-4.5" />
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                  <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
                     ISP Health Monitor
                   </h3>
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold capitalize ${
+                    className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold capitalize ring-1 ${
                       snapshot.ispHealth.overallStatus === 'healthy'
-                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                        ? 'bg-emerald-500/12 text-emerald-700 ring-emerald-500/25 dark:text-emerald-300'
                         : snapshot.ispHealth.overallStatus === 'degraded'
-                        ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                        : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                        ? 'bg-amber-500/12 text-amber-800 ring-amber-500/25 dark:text-amber-300'
+                        : 'bg-rose-500/12 text-rose-700 ring-rose-500/25 dark:text-rose-300'
                     }`}
                   >
                     {snapshot.ispHealth.overallStatus}
@@ -336,15 +344,15 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
           <div key={iface.id} className="glass-panel glass-panel-hover rounded-3xl p-5">
             <div className="flex items-start justify-between">
               <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-600 ring-1 ring-sky-500/25 dark:text-sky-400">
                   {iface.id === 'wwan' ||
                   iface.id === 'wan4' ||
                   /modem|qmi|mbim|lte/i.test(iface.protocol) ? (
-                    <Radio className="h-5 w-5" />
+                    <Radio className="h-4.5 w-4.5" />
                   ) : iface.id === 'lan' ? (
-                    <Wifi className="h-5 w-5" />
+                    <Wifi className="h-4.5 w-4.5" />
                   ) : (
-                    <Network className="h-5 w-5" />
+                    <Network className="h-4.5 w-4.5" />
                   )}
                 </div>
                 <div>
@@ -384,19 +392,23 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
 
             <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
               <div className="glass-inset rounded-2xl p-3">
-                <div className="text-[10.5px] text-slate-400">IPv4 Address</div>
+                <div className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+                  IPv4 Address
+                </div>
                 <div className="font-mono-tabular mt-0.5 font-semibold text-slate-800 dark:text-slate-100">
                   {iface.ipv4}
                 </div>
                 {iface.gateway && (
-                  <div className="font-mono-tabular mt-0.5 text-[10.5px] text-slate-400">
+                  <div className="font-mono-tabular mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
                     GW {iface.gateway}
                   </div>
                 )}
               </div>
 
               <div className="glass-inset rounded-2xl p-3">
-                <div className="text-[10.5px] text-slate-400">Live Rate</div>
+                <div className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+                  Live Rate
+                </div>
                 <div className="mt-0.5 flex items-center gap-3 font-mono-tabular font-semibold">
                   <span className="flex items-center gap-0.5 text-sky-600 dark:text-sky-400">
                     <ArrowDown className="h-3 w-3" />
@@ -407,7 +419,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     {formatMbps(iface.txMbps)}
                   </span>
                 </div>
-                <div className="font-mono-tabular mt-0.5 text-[10.5px] text-slate-400">
+                <div className="font-mono-tabular mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
                   Up {formatShortUptime(iface.uptimeSeconds)}
                 </div>
               </div>
@@ -426,18 +438,23 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
       </div>
 
       {/* DHCP Leases & Active Clients Table */}
-      <section className="glass-panel rounded-3xl p-5 sm:p-6">
+      <section className="glass-panel rounded-3xl p-4 sm:p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-              Connected Clients &amp; WiFi / LAN Topology
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {activeCount} active / {clients.length} total devices on{' '}
-              <span className="font-mono-tabular">
-                {snapshot.interfaces.find((i) => i.id === 'lan')?.ipv4 || snapshot.system.routerIp}
-              </span>
-            </p>
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-600 ring-1 ring-indigo-500/25 dark:text-indigo-400">
+              <Laptop className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
+                Connected Clients &amp; WiFi / LAN Topology
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {activeCount} active / {clients.length} total devices on{' '}
+                <span className="font-mono-tabular">
+                  {snapshot.interfaces.find((i) => i.id === 'lan')?.ipv4 || snapshot.system.routerIp}
+                </span>
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -488,7 +505,7 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
-              <tr className="border-b border-slate-200/70 text-[11px] uppercase tracking-wider text-slate-400 dark:border-white/10">
+              <tr className="border-b border-slate-200/70 text-[11px] uppercase tracking-wider text-slate-500 dark:border-white/10 dark:text-slate-400">
                 <th className="pb-3 font-semibold">Device</th>
                 <th className="pb-3 font-semibold">IPv4 / MAC</th>
                 <th className="pb-3 font-semibold">Connection</th>
@@ -499,7 +516,17 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/50 dark:divide-white/[0.06]">
-              {filteredClients.map((client) => {
+              {filteredClients.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={7}
+                    className="py-8 text-center text-xs text-slate-500 dark:text-slate-400"
+                  >
+                    No connected clients match the active filter.
+                  </td>
+                </tr>
+              ) : (
+                filteredClients.map((client) => {
                 const Icon = clientIcon(client.hostname)
                 const isWifi = client.connectionType === 'wifi'
                 return (
@@ -634,7 +661,8 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                     </td>
                   </tr>
                 )
-              })}
+              })
+              )}
             </tbody>
           </table>
         </div>

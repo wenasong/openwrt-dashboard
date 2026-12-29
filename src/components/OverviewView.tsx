@@ -235,20 +235,20 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   }
 
   return (
-    <div className="space-y-3.5 sm:space-y-5">
+    <div className="space-y-4 sm:space-y-5">
       {/* HERO BENTO ROW: LEFT (ISP + LAN CLIENTS + INTERFACE DETAILS) | RIGHT (OPENWRT GATEWAY + 2x2 VITALS) */}
-      <div className="grid grid-cols-1 gap-3.5 sm:gap-5 xl:grid-cols-12 xl:items-stretch">
+      <div className="grid grid-cols-1 gap-4 sm:gap-5 xl:grid-cols-12 xl:items-stretch">
         {/* Left Column Stack */}
-        <div className="flex flex-col gap-3.5 xl:col-span-5">
+        <div className="flex flex-col gap-4 xl:col-span-5">
           {/* 1. ISP & WAN Live Card */}
           <section className="glass-panel rounded-3xl p-4 sm:p-5">
             <div className="flex items-start justify-between gap-2.5">
-              <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-500/15 to-indigo-500/15 text-sky-600 ring-1 ring-sky-500/20 dark:text-sky-400">
-                  <Globe className="h-5 w-5" />
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-500/18 to-indigo-500/15 text-sky-600 ring-1 ring-sky-500/25 dark:text-sky-400">
+                  <Globe className="h-4.5 w-4.5" />
                 </div>
                 <div className="min-w-0">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     ISP &amp; WAN Uplink
                   </span>
                   <h3 className="truncate text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
@@ -256,16 +256,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   </h3>
                 </div>
               </div>
-              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-500/20 dark:text-emerald-300">
+              <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-1 font-mono-tabular text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-500/25 dark:text-emerald-300">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse-dot" />
                 {isp.latencyMs} ms
               </span>
             </div>
 
             {/* Public IP Highlight Box */}
-            <div className="glass-inset mt-3 flex items-center justify-between rounded-2xl px-3.5 py-2.5">
+            <div className="glass-inset mt-3.5 flex items-center justify-between rounded-2xl px-3.5 py-2.5">
               <div>
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Public IPv4
                 </div>
                 <div className="font-mono-tabular mt-0.5 text-base font-semibold tracking-tight text-slate-900 dark:text-white sm:text-lg">
@@ -278,14 +278,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   onClick={onToggleHideIp}
                   className="rounded-xl p-1.5 text-slate-500 transition-colors hover:bg-slate-900/5 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
                   title={hidePublicIp ? 'Show Public IP' : 'Mask Public IP'}
+                  aria-label={hidePublicIp ? 'Show Public IP' : 'Mask Public IP'}
                 >
                   {hidePublicIp ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
                 </button>
                 <button
                   type="button"
                   onClick={handleCopyIp}
-                  className="rounded-xl p-1.5 text-slate-500 transition-colors hover:bg-slate-900/5 hover:text-sky-600 dark:text-slate-400 dark:hover:bg-white/10"
+                  className="rounded-xl p-1.5 text-slate-500 transition-colors hover:bg-slate-900/5 hover:text-sky-600 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-sky-400"
                   title="Copy Public IP"
+                  aria-label="Copy Public IP"
                 >
                   {copiedIp ? (
                     <Check className="h-4 w-4 text-emerald-500" />
@@ -351,26 +353,28 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           {/* 2. LAN Clients Overview Card (Rich Visual Telemetry) */}
           <section className="glass-panel rounded-3xl p-4 sm:p-5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500/15 to-sky-500/15 text-indigo-600 ring-1 ring-indigo-500/20 dark:text-indigo-400">
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500/18 to-sky-500/15 text-indigo-600 ring-1 ring-indigo-500/25 dark:text-indigo-400">
                   <Users className="h-4.5 w-4.5" />
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                    <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white">
                       LAN Clients
                     </h3>
-                    <span className="font-mono-tabular rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    <span className="font-mono-tabular rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-500/20 dark:text-emerald-300">
                       {onlineClientsPct}% active
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-400">Connected WiFi &amp; wired devices</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Connected WiFi &amp; wired devices
+                  </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={onOpenNetworkPage}
-                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-slate-900/[0.04] px-2.5 py-1.5 text-[11px] font-semibold text-sky-600 transition-colors hover:bg-sky-500/12 dark:bg-white/[0.06] dark:text-sky-400"
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-slate-900/[0.04] px-2.5 text-[11px] font-semibold text-sky-600 transition-colors hover:bg-sky-500/12 dark:bg-white/[0.06] dark:text-sky-400 dark:hover:bg-sky-400/15"
               >
                 View All
                 <ArrowRight className="h-3 w-3" />
@@ -378,19 +382,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
 
             {/* 3 Tinted KPI Tiles */}
-            <div className="mt-3 grid grid-cols-3 gap-2">
+            <div className="mt-3.5 grid grid-cols-3 gap-2.5">
               <div className="glass-inset rounded-2xl px-3 py-2.5">
-                <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   <span>Total</span>
                   <Laptop className="h-3 w-3 text-slate-400" />
                 </div>
                 <div className="font-mono-tabular mt-1 text-xl font-bold leading-none text-slate-900 dark:text-white">
                   {totalClientsCount}
                 </div>
-                <div className="mt-1 text-[10px] text-slate-400">Devices</div>
+                <div className="mt-1 text-[10.5px] text-slate-500 dark:text-slate-400">Devices</div>
               </div>
 
-              <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.07] px-3 py-2.5 dark:border-emerald-400/20 dark:bg-emerald-500/[0.09]">
+              <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.08] px-3 py-2.5 dark:border-emerald-400/20 dark:bg-emerald-500/[0.10]">
                 <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
                   <span>Online</span>
                   <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse-dot" />
@@ -398,18 +402,22 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 <div className="font-mono-tabular mt-1 text-xl font-bold leading-none text-emerald-600 dark:text-emerald-400">
                   {onlineClientsCount}
                 </div>
-                <div className="mt-1 text-[10px] text-emerald-700/70 dark:text-emerald-300/70">Active now</div>
+                <div className="mt-1 text-[10.5px] text-emerald-700/80 dark:text-emerald-300/80">
+                  Active now
+                </div>
               </div>
 
               <div className="glass-inset rounded-2xl px-3 py-2.5">
-                <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   <span>Idle</span>
                   <span className="h-2 w-2 rounded-full bg-slate-300 dark:bg-slate-600" />
                 </div>
-                <div className="font-mono-tabular mt-1 text-xl font-bold leading-none text-slate-500 dark:text-slate-300">
+                <div className="font-mono-tabular mt-1 text-xl font-bold leading-none text-slate-600 dark:text-slate-300">
                   {idleClientsCount}
                 </div>
-                <div className="mt-1 text-[10px] text-slate-400">Offline / sleep</div>
+                <div className="mt-1 text-[10.5px] text-slate-500 dark:text-slate-400">
+                  Offline / sleep
+                </div>
               </div>
             </div>
 
@@ -441,13 +449,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           {/* 3. Interface Details (Physical Switch Ports) Card */}
           <section className="glass-panel flex flex-1 flex-col justify-between rounded-3xl p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
-                  <Network className="h-4 w-4" />
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-600 ring-1 ring-sky-500/25 dark:text-sky-400">
+                  <Network className="h-4.5 w-4.5" />
                 </div>
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                  Interface Details
-                </h3>
+                <div>
+                  <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white">
+                    Interface Details
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Physical RJ45 link status
+                  </p>
+                </div>
               </div>
 
               <div className="flex items-center gap-2.5 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
@@ -519,22 +532,22 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
 
         {/* Right Column Stack: OpenWrt Gateway (Natural Compact Height) + 2x2 Vital Telemetry Cards */}
-        <div className="flex flex-col gap-3.5 xl:col-span-7">
+        <div className="flex flex-col gap-4 xl:col-span-7">
           {/* OpenWrt Gateway Card */}
           <section className="glass-panel rounded-3xl p-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-2.5">
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     OpenWrt Gateway
                   </span>
-                  <span className="rounded-full bg-sky-500/12 px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                  <span className="rounded-full bg-sky-500/12 px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-sky-700 ring-1 ring-sky-500/20 dark:text-sky-300">
                     {system.targetPlatform}
                   </span>
                 </div>
                 <h3 className="mt-0.5 text-base font-semibold tracking-tight text-slate-900 dark:text-white sm:text-lg">
                   {system.model}{' '}
-                  <span className="font-normal text-slate-400 dark:text-slate-500">
+                  <span className="font-normal text-slate-500 dark:text-slate-400">
                     · {system.hostname}
                   </span>
                 </h3>
@@ -544,17 +557,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 type="button"
                 onClick={onReleaseRam}
                 disabled={releasingRam}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.98] disabled:opacity-60 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100"
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 {releasingRam ? 'Releasing...' : 'Release RAM'}
               </button>
             </div>
 
-            {/* Compact Apple System-Settings Grid (Zero vertical stretching) */}
-            <div className="mt-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            {/* Compact Apple System-Settings Grid */}
+            <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
               <div className="glass-inset rounded-2xl p-3">
-                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">Firmware</div>
+                <div className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">Firmware</div>
                 <div className="mt-0.5 text-[13px] font-semibold leading-snug text-slate-900 dark:text-white">
                   {system.firmwareVersion}
                 </div>
@@ -564,7 +577,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </div>
 
               <div className="glass-inset rounded-2xl p-3">
-                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">Kernel</div>
+                <div className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">Kernel</div>
                 <div className="font-mono-tabular mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
                   {system.kernelVersion}
                 </div>
@@ -577,7 +590,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </div>
 
               <div className="glass-inset rounded-2xl p-3">
-                <div className="flex items-center gap-1 text-[10.5px] text-slate-400 dark:text-slate-500">
+                <div className="flex items-center gap-1 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
                   <Clock className="h-3 w-3" /> Uptime
                 </div>
                 <div className="font-mono-tabular mt-0.5 text-[13px] font-semibold text-emerald-600 dark:text-emerald-400">
@@ -589,7 +602,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </div>
 
               <div className="glass-inset rounded-2xl p-3">
-                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">Local Time</div>
+                <div className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">Local Time</div>
                 <div className="font-mono-tabular mt-0.5 text-[12.5px] font-semibold text-slate-900 dark:text-white">
                   {system.localTime}
                 </div>
@@ -599,7 +612,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </div>
 
               <div className="glass-inset rounded-2xl p-3">
-                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">Load Average</div>
+                <div className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">Load Average</div>
                 <div className="font-mono-tabular mt-0.5 text-[13px] font-semibold text-slate-900 dark:text-white">
                   {(Array.isArray(system.loadAverage) ? system.loadAverage : [0, 0, 0])
                     .map((n) => Number(n || 0).toFixed(2))
@@ -611,7 +624,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </div>
 
               <div className="glass-inset rounded-2xl p-3">
-                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">Gateway IP</div>
+                <div className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">Gateway IP</div>
                 <div className="font-mono-tabular mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
                   {system.routerIp}
                 </div>
@@ -622,12 +635,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
 
             {/* macOS Style Quick Services Dock */}
-            <div className="mt-3.5 border-t border-slate-200/70 pt-3.5 dark:border-white/10">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+            <div className="mt-4 border-t border-slate-200/70 pt-3.5 dark:border-white/10">
+              <div className="mb-2.5 flex items-center justify-between">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Router Services &amp; Shortcuts
                 </span>
-                <span className="text-[10.5px] text-slate-400">Quick Launch</span>
+                <span className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+                  Quick Launch
+                </span>
               </div>
               <div className="grid grid-cols-4 gap-2 sm:grid-cols-7">
                 {quickApps.map((app) => {
@@ -640,17 +655,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       href={href}
                       target={target}
                       rel={target === '_blank' ? 'noreferrer' : undefined}
-                      className="group glass-inset flex flex-col items-center rounded-2xl px-1.5 py-2 text-center transition-all hover:-translate-y-0.5 hover:border-sky-400/40 hover:bg-white/80 dark:hover:bg-white/10"
+                      className="group glass-inset flex flex-col items-center rounded-2xl px-1.5 py-2.5 text-center transition-all duration-150 hover:-translate-y-0.5 hover:border-sky-400/50 hover:bg-white/90 hover:shadow-sm dark:hover:border-sky-400/35 dark:hover:bg-white/[0.10]"
                     >
                       <div
-                        className={`flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br ${app.accent} text-white shadow-sm transition-transform group-hover:scale-105`}
+                        className={`flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br ${app.accent} text-white shadow-sm transition-transform duration-150 group-hover:scale-105`}
                       >
                         <Icon className="h-4 w-4" />
                       </div>
-                      <span className="mt-1 line-clamp-1 text-[10.5px] font-semibold text-slate-800 dark:text-slate-200">
+                      <span className="mt-1.5 line-clamp-1 text-[10.5px] font-semibold text-slate-800 dark:text-slate-100">
                         {app.name}
                       </span>
-                      <span className="hidden line-clamp-1 text-[9px] text-slate-400 sm:block">
+                      <span className="hidden line-clamp-1 text-[9.5px] text-slate-500 dark:text-slate-400 sm:block">
                         {app.subtitle}
                       </span>
                     </a>
@@ -661,58 +676,58 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </section>
 
           {/* 4 VITAL TELEMETRY CARDS (2x2 Grid — Balanced with Left Column) */}
-          <div className="grid flex-1 grid-cols-2 gap-3 sm:gap-3.5">
+          <div className="grid flex-1 grid-cols-2 gap-3.5 sm:gap-4">
             {/* CPU */}
-            <div className="glass-panel glass-panel-hover flex flex-col justify-between rounded-3xl p-3.5 sm:p-4">
+            <div className="glass-panel glass-panel-hover flex min-h-[136px] flex-col justify-between rounded-3xl p-4">
               <div>
                 <div className="flex items-center justify-between gap-1">
-                  <span className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
                     <Cpu className="h-3.5 w-3.5 text-sky-500" />
                     CPU Usage
                   </span>
-                  <span className="font-mono-tabular text-[10.5px] text-slate-400">
+                  <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
                     {system.cpuCores} cores
                   </span>
                 </div>
-                <div className="mt-1.5 flex items-baseline justify-between">
-                  <span className="font-mono-tabular text-2xl font-semibold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
+                <div className="mt-2 flex items-baseline justify-between">
+                  <span className="font-mono-tabular text-2xl font-bold leading-none tracking-tight text-slate-900 dark:text-white sm:text-[28px]">
                     {system.cpuUsagePercent}%
                   </span>
-                  <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                  <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
                     {system.cpuUsagePercent < 50 ? 'Smooth' : system.cpuUsagePercent < 80 ? 'Busy' : 'Heavy'}
                   </span>
                 </div>
               </div>
-              <div className="mt-2.5">
+              <div className="mt-3">
                 <Sparkline values={cpuSeries} color="#0ea5e9" max={100} height={34} />
               </div>
             </div>
 
             {/* Temperature */}
-            <div className="glass-panel glass-panel-hover flex flex-col justify-between rounded-3xl p-3.5 sm:p-4">
+            <div className="glass-panel glass-panel-hover flex min-h-[136px] flex-col justify-between rounded-3xl p-4">
               <div>
                 <div className="flex items-center justify-between gap-1">
-                  <span className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
                     <Thermometer className="h-3.5 w-3.5 text-amber-500" />
                     SoC Temp
                   </span>
                   <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ${
                       tempInfo.tone === 'emerald'
-                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                        ? 'bg-emerald-500/12 text-emerald-700 ring-emerald-500/20 dark:text-emerald-300'
                         : tempInfo.tone === 'amber'
-                        ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                        : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                        ? 'bg-amber-500/12 text-amber-800 ring-amber-500/20 dark:text-amber-300'
+                        : 'bg-rose-500/12 text-rose-700 ring-rose-500/20 dark:text-rose-300'
                     }`}
                   >
                     {tempInfo.label}
                   </span>
                 </div>
-                <div className="mt-1.5 flex items-baseline justify-between">
-                  <span className="font-mono-tabular text-2xl font-semibold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
+                <div className="mt-2 flex items-baseline justify-between">
+                  <span className="font-mono-tabular text-2xl font-bold leading-none tracking-tight text-slate-900 dark:text-white sm:text-[28px]">
                     {system.temperatureC}°C
                   </span>
-                  <span className="hidden text-[10.5px] text-slate-400 sm:inline">
+                  <span className="hidden text-[11px] text-slate-500 dark:text-slate-400 sm:inline">
                     {system.thermalZones && system.thermalZones.length > 1
                       ? `${system.thermalZones.length} sensors`
                       : 'zone0'}
@@ -723,7 +738,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     {system.thermalZones.map((z) => (
                       <span
                         key={z.id}
-                        className="rounded-md bg-slate-900/[0.04] px-1.5 py-0.5 font-mono-tabular text-[9.5px] font-medium text-slate-600 dark:bg-white/[0.06] dark:text-slate-300"
+                        className="rounded-md bg-slate-900/[0.045] px-1.5 py-0.5 font-mono-tabular text-[9.5px] font-medium text-slate-600 dark:bg-white/[0.06] dark:text-slate-300"
                       >
                         {z.label.split(' ')[0]} {z.tempC}°
                       </span>
@@ -731,7 +746,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   </div>
                 )}
               </div>
-              <div className="mt-2">
+              <div className="mt-2.5">
                 <Sparkline
                   values={tempSeries}
                   color={tempInfo.tone === 'rose' ? '#f43f5e' : '#f59e0b'}
@@ -743,28 +758,28 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
 
             {/* Memory */}
-            <div className="glass-panel glass-panel-hover flex flex-col justify-between rounded-3xl p-3.5 sm:p-4">
+            <div className="glass-panel glass-panel-hover flex min-h-[136px] flex-col justify-between rounded-3xl p-4">
               <div>
                 <div className="flex items-center justify-between gap-1">
-                  <span className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
                     <MemoryStick className="h-3.5 w-3.5 text-indigo-500" />
                     Memory
                   </span>
-                  <span className="font-mono-tabular text-[10.5px] text-slate-400">
+                  <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
                     {formatMb(memory.totalMb)}
                   </span>
                 </div>
-                <div className="mt-1.5 flex items-baseline justify-between">
-                  <span className="font-mono-tabular text-2xl font-semibold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
+                <div className="mt-2 flex items-baseline justify-between">
+                  <span className="font-mono-tabular text-2xl font-bold leading-none tracking-tight text-slate-900 dark:text-white sm:text-[28px]">
                     {memUsedPct}%
                   </span>
-                  <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="font-mono-tabular text-[11px] font-medium text-slate-600 dark:text-slate-300">
                     {formatMb(memory.usedMb)}
                   </span>
                 </div>
               </div>
 
-              <div className="mt-2.5">
+              <div className="mt-3">
                 <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10">
                   <div
                     className="bg-indigo-500 transition-all duration-500"
@@ -782,7 +797,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     title={`Buffered: ${memory.bufferedMb} MB`}
                   />
                 </div>
-                <div className="mt-2 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+                <div className="mt-2 flex items-center justify-between text-[10.5px] text-slate-500 dark:text-slate-400">
                   <span className="flex items-center gap-1">
                     <span className="h-1.5 w-1.5 rounded-full bg-indigo-500" />
                     Used
@@ -792,7 +807,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     Cache {memory.cachedMb}M
                   </span>
                   <span className="hidden items-center gap-1 sm:flex">
-                    <span className="h-1.5 w-1.5 rounded-full bg-slate-300 dark:bg-white/25" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-white/30" />
                     Free {memory.freeMb}M
                   </span>
                 </div>
@@ -800,34 +815,34 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
 
             {/* Conntrack & Storage */}
-            <div className="glass-panel glass-panel-hover flex flex-col justify-between rounded-3xl p-3.5 sm:p-4">
+            <div className="glass-panel glass-panel-hover flex min-h-[136px] flex-col justify-between rounded-3xl p-4">
               <div>
                 <div className="flex items-center justify-between gap-1">
-                  <span className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
                     <HardDrive className="h-3.5 w-3.5 text-emerald-500" />
                     Conntrack
                   </span>
-                  <span className="font-mono-tabular text-[10.5px] text-slate-400">
+                  <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
                     {Math.round((conntrack.active / Math.max(conntrack.max, 1)) * 100)}% table
                   </span>
                 </div>
-                <div className="mt-1.5 flex items-baseline justify-between">
-                  <span className="font-mono-tabular text-2xl font-semibold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
+                <div className="mt-2 flex items-baseline justify-between">
+                  <span className="font-mono-tabular text-2xl font-bold leading-none tracking-tight text-slate-900 dark:text-white sm:text-[28px]">
                     {conntrack.active.toLocaleString()}
                   </span>
-                  <span className="font-mono-tabular text-[11px] text-slate-400">
+                  <span className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
                     / {conntrack.max.toLocaleString()}
                   </span>
                 </div>
               </div>
 
               {rootMount && (
-                <div className="mt-2.5">
-                  <div className="mb-1 flex items-center justify-between text-[10px]">
+                <div className="mt-3">
+                  <div className="mb-1 flex items-center justify-between text-[10.5px]">
                     <span className="text-slate-500 dark:text-slate-400">
                       Root <span className="font-mono-tabular">({rootMount.mount})</span>
                     </span>
-                    <span className="font-mono-tabular font-medium text-slate-700 dark:text-slate-200">
+                    <span className="font-mono-tabular font-semibold text-slate-700 dark:text-slate-200">
                       {rootMount.usedGb}/{rootMount.totalGb} GB
                     </span>
                   </div>
@@ -868,10 +883,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
       {/* MINI SERVERS OVERVIEW SECTION */}
       <section className="space-y-4">
-        <div className="glass-panel flex flex-col gap-3.5 rounded-3xl p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4">
+        <div className="glass-panel flex flex-col gap-3.5 rounded-3xl p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-4">
           <div className="flex items-start gap-3 sm:items-center">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500/15 to-violet-500/15 text-indigo-600 ring-1 ring-indigo-500/20 dark:text-indigo-400">
-              <Server className="h-5 w-5" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500/18 to-violet-500/15 text-indigo-600 ring-1 ring-indigo-500/25 dark:text-indigo-400">
+              <Server className="h-4.5 w-4.5" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -929,10 +944,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
       {/* IP CAMERAS OVERVIEW SECTION */}
       <section className="space-y-4">
-        <div className="glass-panel flex flex-col gap-3.5 rounded-3xl p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4">
+        <div className="glass-panel flex flex-col gap-3.5 rounded-3xl p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-4">
           <div className="flex items-start gap-3 sm:items-center">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-500/15 to-cyan-500/15 text-sky-600 ring-1 ring-sky-500/20 dark:text-sky-400">
-              <Camera className="h-5 w-5" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-500/18 to-cyan-500/15 text-sky-600 ring-1 ring-sky-500/25 dark:text-sky-400">
+              <Camera className="h-4.5 w-4.5" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">

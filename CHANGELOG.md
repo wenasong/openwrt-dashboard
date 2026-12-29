@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Architecture Decision Records in `docs/decisions/` (`ADR-001` through `ADR-003`).
 
 ### Changed
+- Polished dark-first glass design tokens (`src/index.css`: top-edge specular sheen, `.glass-inset`/`.glass-dropdown` depth, global `:focus-visible` rings, `prefers-reduced-motion` guards, thin scrollbars) and elevated visual hierarchy, WCAG AA contrast, and alignment across `Sidebar`, `TopBar`, `LoginView`, `OverviewView`, `Mwan3Card`, `CellularCard`, `NetworkView`, `SystemView`, and `SettingsView`.
 - Defaulted theme to Dark Mode with a pre-paint inline `<script>` in `index.html` to eliminate white flash on first load (while keeping Light / Dark / Auto switching).
 - Multi-WAN active uplink resolution across `wan`, `wanb`, `wan2`, `wan3`, `wan4`, and `wwan` in `dashboard-api`, `dashboard-alert-monitor`, and `OverviewView.tsx`.
 - Storage mount reporting reads real filesystem types from `/proc/mounts` and deduplicates repeated mount entries.

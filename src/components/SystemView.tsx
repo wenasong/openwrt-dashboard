@@ -59,14 +59,19 @@ export const SystemView: React.FC<SystemViewProps> = ({
     <div className="space-y-5">
       {/* Router Quick Controls */}
       {(onReconnectWan || onRebootRouter) && (
-        <section className="glass-panel flex flex-col gap-3 rounded-3xl p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Router Quick Controls
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Safe maintenance actions on {snapshot.system.model} ({snapshot.system.routerIp})
-            </p>
+        <section className="glass-panel flex flex-col gap-3 rounded-3xl p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-600 ring-1 ring-amber-500/25 dark:text-amber-400">
+              <Power className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white">
+                Router Quick Controls
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Safe maintenance actions on {snapshot.system.model} ({snapshot.system.routerIp})
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -152,12 +157,14 @@ export const SystemView: React.FC<SystemViewProps> = ({
       )}
 
       {/* Storage Mounts */}
-      <section className="glass-panel rounded-3xl p-5 sm:p-6">
-        <div className="mb-4 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <HardDrive className="h-5 w-5 text-sky-500" />
+      <section className="glass-panel rounded-3xl p-4 sm:p-5">
+        <div className="mb-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-600 ring-1 ring-sky-500/25 dark:text-sky-400">
+              <HardDrive className="h-4.5 w-4.5" />
+            </div>
             <div>
-              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
                 Router Storage &amp; Partitions
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -169,51 +176,63 @@ export const SystemView: React.FC<SystemViewProps> = ({
             href={mountsHref}
             target={getLinkTarget(mountsHref)}
             rel={getLinkTarget(mountsHref) === '_blank' ? 'noreferrer' : undefined}
-            className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl bg-slate-900/[0.04] px-2.5 text-xs font-semibold text-sky-600 transition-colors hover:bg-sky-500/12 dark:bg-white/[0.06] dark:text-sky-400 dark:hover:bg-sky-400/15"
           >
             {snapshot.luciPaths?.hasMounts ? 'Mount Points' : 'System Admin'}{' '}
             <ExternalLink className="h-3 w-3" />
           </a>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        {snapshot.storage.length === 0 ? (
+          <div className="glass-inset rounded-2xl py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+            No storage partitions reported.
+          </div>
+        ) : (
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
           {snapshot.storage.map((mount) => (
             <div key={mount.mount} className="glass-inset rounded-2xl p-4">
               <div className="flex items-center justify-between">
                 <span className="font-mono-tabular text-sm font-semibold text-slate-900 dark:text-white">
                   {mount.mount}
                 </span>
-                <span className="rounded-md bg-slate-900/[0.05] px-2 py-0.5 font-mono-tabular text-[10px] text-slate-500 dark:bg-white/10 dark:text-slate-300">
+                <span className="rounded-md bg-slate-900/[0.05] px-2 py-0.5 font-mono-tabular text-[10px] font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
                   {mount.filesystem}
                 </span>
               </div>
-              <p className="font-mono-tabular mt-0.5 text-[11px] text-slate-400">{mount.device}</p>
+              <p className="font-mono-tabular mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                {mount.device}
+              </p>
               <div className="mt-3 flex items-center justify-between text-xs">
                 <span className="font-mono-tabular font-semibold text-slate-700 dark:text-slate-200">
                   {mount.usedGb} / {mount.totalGb} GB
                 </span>
-                <span className="font-mono-tabular text-slate-400">{mount.percent}%</span>
+                <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+                  {mount.percent}%
+                </span>
               </div>
               <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-sky-500 to-indigo-500"
+                  className="h-full rounded-full bg-gradient-to-r from-sky-500 to-indigo-500 transition-all duration-500"
                   style={{ width: `${mount.percent}%` }}
                 />
               </div>
             </div>
           ))}
         </div>
+        )}
       </section>
 
       {/* Running Processes + System Log Split */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         {/* Processes */}
-        <section className="glass-panel rounded-3xl p-5 sm:p-6 xl:col-span-6">
-          <div className="mb-4 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <Activity className="h-5 w-5 text-indigo-500" />
+        <section className="glass-panel rounded-3xl p-4 sm:p-5 xl:col-span-6">
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-600 ring-1 ring-indigo-500/25 dark:text-indigo-400">
+                <Activity className="h-4.5 w-4.5" />
+              </div>
               <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
                   Top OpenWrt Processes
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -225,7 +244,7 @@ export const SystemView: React.FC<SystemViewProps> = ({
               href={processesHref}
               target={getLinkTarget(processesHref)}
               rel={getLinkTarget(processesHref) === '_blank' ? 'noreferrer' : undefined}
-              className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl bg-slate-900/[0.04] px-2.5 text-xs font-semibold text-sky-600 transition-colors hover:bg-sky-500/12 dark:bg-white/[0.06] dark:text-sky-400 dark:hover:bg-sky-400/15"
             >
               All Processes <ExternalLink className="h-3 w-3" />
             </a>
@@ -234,7 +253,7 @@ export const SystemView: React.FC<SystemViewProps> = ({
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200/70 text-[11px] uppercase tracking-wider text-slate-400 dark:border-white/10">
+                <tr className="border-b border-slate-200/70 text-[11px] uppercase tracking-wider text-slate-500 dark:border-white/10 dark:text-slate-400">
                   <th className="pb-2.5 font-semibold">PID</th>
                   <th className="pb-2.5 font-semibold">Command</th>
                   <th className="pb-2.5 text-right font-semibold">CPU</th>
@@ -242,32 +261,50 @@ export const SystemView: React.FC<SystemViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/50 dark:divide-white/[0.06]">
-                {filteredProcesses.map((proc) => (
-                  <tr key={proc.pid}>
-                    <td className="font-mono-tabular py-2.5 pr-3 text-slate-400">{proc.pid}</td>
-                    <td className="max-w-[260px] truncate py-2.5 pr-3 font-mono-tabular text-[11.5px] text-slate-800 dark:text-slate-200">
-                      {proc.command}
-                    </td>
-                    <td className="font-mono-tabular py-2.5 pr-3 text-right font-semibold text-sky-600 dark:text-sky-400">
-                      {Number(proc.cpuPercent || 0).toFixed(1)}%
-                    </td>
-                    <td className="font-mono-tabular py-2.5 text-right text-slate-600 dark:text-slate-300">
-                      {proc.memMb} MB
+                {filteredProcesses.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={4}
+                      className="py-8 text-center text-xs text-slate-500 dark:text-slate-400"
+                    >
+                      No matching processes.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  filteredProcesses.map((proc) => (
+                    <tr
+                      key={proc.pid}
+                      className="transition-colors hover:bg-slate-900/[0.025] dark:hover:bg-white/[0.03]"
+                    >
+                      <td className="font-mono-tabular py-2.5 pr-3 text-slate-500 dark:text-slate-400">
+                        {proc.pid}
+                      </td>
+                      <td className="max-w-[260px] truncate py-2.5 pr-3 font-mono-tabular text-[11.5px] text-slate-800 dark:text-slate-200">
+                        {proc.command}
+                      </td>
+                      <td className="font-mono-tabular py-2.5 pr-3 text-right font-semibold text-sky-600 dark:text-sky-400">
+                        {Number(proc.cpuPercent || 0).toFixed(1)}%
+                      </td>
+                      <td className="font-mono-tabular py-2.5 text-right text-slate-600 dark:text-slate-300">
+                        {proc.memMb} MB
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
         </section>
 
         {/* System Log */}
-        <section className="glass-panel rounded-3xl p-5 sm:p-6 xl:col-span-6">
+        <section className="glass-panel rounded-3xl p-4 sm:p-5 xl:col-span-6">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <TerminalSquare className="h-5 w-5 text-emerald-500" />
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-600 ring-1 ring-emerald-500/25 dark:text-emerald-400">
+                <TerminalSquare className="h-4.5 w-4.5" />
+              </div>
               <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
                   System Log (logread)
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -294,34 +331,40 @@ export const SystemView: React.FC<SystemViewProps> = ({
             </div>
           </div>
 
-          <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
-            {filteredLogs.map((log) => (
-              <div
-                key={log.id}
-                className="glass-inset flex items-start gap-2.5 rounded-2xl p-3 text-xs"
-              >
-                {log.level === 'err' ? (
-                  <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
-                ) : log.level === 'warn' ? (
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-                ) : (
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-500" />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-100">
-                      {log.daemon}
-                    </span>
-                    <span className="font-mono-tabular text-[10.5px] text-slate-400">
-                      {log.timestamp}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 break-words text-[12px] leading-relaxed text-slate-600 dark:text-slate-300">
-                    {log.message}
-                  </p>
-                </div>
+          <div className="max-h-[340px] space-y-2 overflow-y-auto pr-1">
+            {filteredLogs.length === 0 ? (
+              <div className="glass-inset rounded-2xl py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                No log entries match the selected severity or search query.
               </div>
-            ))}
+            ) : (
+              filteredLogs.map((log) => (
+                <div
+                  key={log.id}
+                  className="glass-inset flex items-start gap-2.5 rounded-2xl p-3 text-xs"
+                >
+                  {log.level === 'err' ? (
+                    <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
+                  ) : log.level === 'warn' ? (
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                  ) : (
+                    <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-500" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-100">
+                        {log.daemon}
+                      </span>
+                      <span className="font-mono-tabular text-[10.5px] text-slate-500 dark:text-slate-400">
+                        {log.timestamp}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 break-words text-[12px] leading-relaxed text-slate-600 dark:text-slate-300">
+                      {log.message}
+                    </p>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </section>
       </div>

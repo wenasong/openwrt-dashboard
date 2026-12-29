@@ -394,7 +394,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={onOpenMobileMenu}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-900/[0.04] text-slate-700 hover:bg-slate-900/[0.08] dark:bg-white/[0.06] dark:text-slate-200 lg:hidden"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200/80 bg-white/75 text-slate-700 transition-all duration-150 hover:bg-white hover:text-slate-950 active:scale-95 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/[0.1] lg:hidden"
             aria-label="Open menu"
           >
             <Menu className="h-4 w-4" />
@@ -403,16 +403,16 @@ export const TopBar: React.FC<TopBarProps> = ({
             <h2 className="truncate text-[14px] font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
               {meta.title}
             </h2>
-            <p className="hidden truncate text-xs text-slate-500 dark:text-slate-400 sm:block">
+            <p className="hidden truncate text-xs text-slate-600 dark:text-slate-400 sm:block">
               {meta.subtitle}
             </p>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           {/* Desktop Global Search */}
           <div className="relative hidden md:block">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
             <input
               ref={desktopSearchRef}
               type="text"
@@ -423,7 +423,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                 setDropdownOpen(true)
               }}
               placeholder="Search servers, IPs, logs..."
-              className="w-52 rounded-xl border border-slate-200/90 bg-slate-100/80 py-1.5 pr-12 pl-8 text-xs text-slate-800 placeholder-slate-400 outline-none transition-all focus:w-64 focus:border-sky-400 focus:bg-white focus:ring-2 focus:ring-sky-500/15 dark:border-white/12 dark:bg-white/[0.08] dark:text-slate-100 dark:placeholder-slate-400 dark:focus:bg-white/[0.12]"
+              aria-label="Search servers, IPs, logs"
+              className="h-9 w-52 rounded-xl border border-slate-200/90 bg-slate-100/85 pr-12 pl-8.5 text-xs text-slate-900 placeholder-slate-500 outline-none transition-all duration-150 hover:border-slate-300 focus:w-64 focus:border-sky-400 focus:bg-white focus:ring-2 focus:ring-sky-400/25 dark:border-white/12 dark:bg-white/[0.07] dark:text-slate-100 dark:placeholder-slate-400 dark:hover:border-white/20 dark:focus:border-sky-400/80 dark:focus:bg-white/[0.11] dark:focus:ring-sky-400/25"
             />
             {searchQuery ? (
               <button
@@ -433,12 +434,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                   setDropdownOpen(false)
                 }}
                 aria-label="Clear search"
-                className="absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                className="absolute top-1/2 right-2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-100"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             ) : (
-              <kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded-md border border-slate-200/90 bg-slate-100/80 px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-slate-400 dark:border-white/10 dark:bg-white/[0.06]">
+              <kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded-md border border-slate-200/90 bg-white/90 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-600 shadow-2xs dark:border-white/12 dark:bg-white/[0.08] dark:text-slate-300">
                 ⌘K
               </kbd>
             )}
@@ -452,26 +453,27 @@ export const TopBar: React.FC<TopBarProps> = ({
               setDropdownOpen(true)
             }}
             title="Search servers, clients, logs"
-            className={`flex h-8 w-8 items-center justify-center rounded-xl border transition-colors md:hidden ${
+            className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-all duration-150 active:scale-95 md:hidden ${
               mobileSearchOpen || searchQuery
-                ? 'border-sky-400/60 bg-sky-500/12 text-sky-600 dark:text-sky-400'
-                : 'border-slate-200/80 bg-white/70 text-slate-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300'
+                ? 'border-sky-400/70 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                : 'border-slate-200/85 bg-white/75 text-slate-600 hover:bg-white hover:text-slate-900 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1]'
             }`}
             aria-label="Toggle search"
+            aria-expanded={mobileSearchOpen}
           >
-            <Search className="h-3.5 w-3.5" />
+            <Search className="h-4 w-4" />
           </button>
 
           {/* Status Badge */}
           <div
             title={source === 'live' ? `Connected · Synced ${lastUpdated}` : `Last synced ${lastUpdated}`}
-            className="hidden items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/70 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 sm:flex"
+            className="hidden h-9 items-center gap-2 rounded-xl border border-slate-200/85 bg-white/75 px-3 text-xs font-medium text-slate-700 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 sm:flex"
           >
             <span
-              className={`h-2 w-2 rounded-full ${
+              className={`h-2 w-2 shrink-0 rounded-full ${
                 source === 'live'
-                  ? 'bg-emerald-500 animate-pulse-dot'
-                  : 'bg-sky-500 animate-pulse-dot'
+                  ? 'bg-emerald-500 animate-pulse-dot shadow-[0_0_6px_rgba(16,185,129,0.65)]'
+                  : 'bg-sky-500 animate-pulse-dot shadow-[0_0_6px_rgba(14,165,233,0.65)]'
               }`}
             />
             <span className="font-mono-tabular text-[11px]">{lastUpdated}</span>
@@ -496,16 +498,20 @@ export const TopBar: React.FC<TopBarProps> = ({
                 ? `${activeAlerts.length} active alert(s) (read)`
                 : 'No active alerts'
             }
-            className={`relative flex h-8 w-8 items-center justify-center rounded-xl border transition-colors ${
+            className={`relative flex h-9 w-9 items-center justify-center rounded-xl border transition-all duration-150 active:scale-95 ${
               unreadAlerts.length > 0
-                ? 'border-amber-400/60 bg-amber-500/12 text-amber-600 dark:text-amber-400'
-                : 'border-slate-200/80 bg-white/70 text-slate-600 hover:bg-white hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-sky-400'
+                ? 'border-amber-400/70 bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                : alertsOpen
+                  ? 'border-sky-400/70 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                  : 'border-slate-200/85 bg-white/75 text-slate-600 hover:bg-white hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1] dark:hover:text-sky-300'
             }`}
             aria-label="System alerts"
+            aria-expanded={alertsOpen}
+            aria-haspopup="true"
           >
-            <Bell className="h-3.5 w-3.5" />
+            <Bell className="h-4 w-4" />
             {unreadAlerts.length > 0 && (
-              <span className="font-mono-tabular absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9.5px] font-bold text-white">
+              <span className="font-mono-tabular absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9.5px] font-bold text-white shadow-xs ring-2 ring-white dark:ring-slate-900">
                 {unreadAlerts.length}
               </span>
             )}
@@ -516,10 +522,10 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onRefresh}
             title={`Last synced: ${lastUpdated}`}
-            className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200/80 bg-white/70 text-slate-600 transition-colors hover:bg-white hover:text-sky-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/10"
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/85 bg-white/75 text-slate-600 transition-all duration-150 hover:bg-white hover:text-sky-600 active:scale-95 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:bg-white/[0.1] dark:hover:text-sky-300"
             aria-label="Refresh telemetry"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin text-sky-500' : ''}`} />
+            <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin text-sky-500' : ''}`} />
           </button>
 
           {/* Theme Switcher (Light / Dark / Auto) */}
@@ -536,30 +542,34 @@ export const TopBar: React.FC<TopBarProps> = ({
                   ? `Theme: Auto (${resolvedDark ? 'Dark' : 'Light'})`
                   : `Theme: ${themeMode === 'dark' ? 'Dark' : 'Light'}`
               }
-              className={`flex h-8 items-center justify-center gap-1 rounded-xl border px-2 transition-colors ${
+              className={`flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-xl border px-2.5 transition-all duration-150 active:scale-95 ${
                 themeMenuOpen
-                  ? 'border-sky-400/60 bg-sky-500/12 text-sky-600 dark:text-sky-400'
-                  : 'border-slate-200/80 bg-white/70 text-slate-600 hover:bg-white hover:text-amber-500 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/10'
+                  ? 'border-sky-400/70 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                  : 'border-slate-200/85 bg-white/75 text-slate-600 hover:bg-white hover:text-slate-900 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/[0.1] dark:hover:text-white'
               }`}
               aria-label="Choose color theme"
               aria-expanded={themeMenuOpen}
+              aria-haspopup="menu"
             >
               {themeMode === 'auto' ? (
-                <Monitor className="h-3.5 w-3.5 text-sky-500 dark:text-sky-400" />
+                <Monitor className="h-4 w-4 text-sky-600 dark:text-sky-400" />
               ) : themeMode === 'dark' ? (
-                <Moon className="h-3.5 w-3.5 text-indigo-400" />
+                <Moon className="h-4 w-4 text-indigo-400" />
               ) : (
-                <Sun className="h-3.5 w-3.5 text-amber-500" />
+                <Sun className="h-4 w-4 text-amber-500" />
               )}
               {themeMode === 'auto' && (
-                <span className="hidden text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 sm:inline">
+                <span className="hidden text-[11px] font-semibold text-slate-700 dark:text-slate-200 sm:inline">
                   Auto
                 </span>
               )}
             </button>
 
             {themeMenuOpen && (
-              <div className="glass-navbar absolute right-0 top-full z-40 mt-2 w-44 rounded-2xl bg-white/[0.98] p-1.5 shadow-2xl dark:bg-slate-900/[0.98]">
+              <div
+                role="menu"
+                className="glass-dropdown absolute right-0 top-full z-40 mt-2 w-48 rounded-2xl p-1.5"
+              >
                 {(
                   [
                     { id: 'light', label: 'Light', sub: 'Crisp Light Glass', icon: Sun },
@@ -578,24 +588,28 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <button
                       key={opt.id}
                       type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
                       onClick={() => {
                         onChangeTheme(opt.id)
                         setThemeMenuOpen(false)
                       }}
                       className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition-colors ${
                         selected
-                          ? 'bg-sky-500/12 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300'
-                          : 'text-slate-700 hover:bg-slate-900/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.06]'
+                          ? 'bg-sky-500/12 text-sky-800 dark:bg-sky-400/15 dark:text-sky-200'
+                          : 'text-slate-700 hover:bg-slate-900/[0.045] dark:text-slate-200 dark:hover:bg-white/[0.06]'
                       }`}
                     >
-                      <span className="flex items-center gap-2">
+                      <span className="flex items-center gap-2.5">
                         <OptIcon className="h-3.5 w-3.5 shrink-0" />
                         <span>
                           <span className="block font-semibold leading-tight">{opt.label}</span>
-                          <span className="block text-[10px] text-slate-400">{opt.sub}</span>
+                          <span className="block text-[10.5px] text-slate-600 dark:text-slate-400">
+                            {opt.sub}
+                          </span>
                         </span>
                       </span>
-                      {selected && <Check className="h-3.5 w-3.5 shrink-0 text-sky-500" />}
+                      {selected && <Check className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />}
                     </button>
                   )
                 })}
@@ -608,10 +622,10 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onLogout}
             title={username ? `Sign out (${username})` : 'Sign out'}
-            className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200/80 bg-white/70 text-slate-600 transition-colors hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:text-rose-400"
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/85 bg-white/75 text-slate-600 transition-all duration-150 hover:border-rose-400/60 hover:bg-rose-500/10 hover:text-rose-600 active:scale-95 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-300 dark:hover:border-rose-400/40 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
             aria-label="Sign out"
           >
-            <LogOut className="h-3.5 w-3.5" />
+            <LogOut className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -619,7 +633,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       {/* Expandable Mobile Search Bar */}
       {mobileSearchOpen && (
         <div className="relative mt-2.5 md:hidden">
-          <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-500 dark:text-slate-400" />
           <input
             type="text"
             autoFocus
@@ -630,7 +644,8 @@ export const TopBar: React.FC<TopBarProps> = ({
               setDropdownOpen(true)
             }}
             placeholder="Search servers, IPs, ports, clients, logs..."
-            className="w-full rounded-xl border border-slate-200/80 bg-white/80 py-2 pr-8 pl-8 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/15 dark:border-white/10 dark:bg-white/[0.08] dark:text-slate-100"
+            aria-label="Search servers, IPs, ports, clients, logs"
+            className="h-9 w-full rounded-xl border border-slate-200/90 bg-white/85 pr-9 pl-8.5 text-xs text-slate-900 placeholder-slate-500 outline-none transition-all focus:border-sky-400 focus:bg-white focus:ring-2 focus:ring-sky-400/25 dark:border-white/12 dark:bg-white/[0.08] dark:text-slate-100 dark:placeholder-slate-400 dark:focus:border-sky-400/80 dark:focus:bg-white/[0.12]"
           />
           {searchQuery && (
             <button
@@ -640,7 +655,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 setDropdownOpen(false)
               }}
               aria-label="Clear search"
-              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              className="absolute top-1/2 right-2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-100"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -650,9 +665,9 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Active Alerts Dropdown */}
       {alertsOpen && (
-        <div className="glass-navbar absolute right-0 top-full z-40 mt-2 w-full max-w-sm rounded-2xl bg-white/[0.98] p-3 shadow-2xl dark:bg-slate-900/[0.98]">
-          <div className="mb-2 flex items-center justify-between px-1">
-            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+        <div className="glass-dropdown absolute right-0 top-full z-40 mt-2 w-[calc(100vw-1.5rem)] max-w-sm rounded-2xl p-3 sm:w-96">
+          <div className="mb-2 flex items-center justify-between border-b border-slate-200/70 px-1 pb-2 dark:border-white/[0.08]">
+            <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
               Active Health Alerts ({activeAlerts.length})
             </span>
             <button
@@ -661,17 +676,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                 onSelectSection('settings')
                 setAlertsOpen(false)
               }}
-              className="text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+              className="rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 hover:underline dark:text-sky-400"
             >
               Configure Webhooks
             </button>
           </div>
           {activeAlerts.length === 0 ? (
-            <p className="rounded-xl bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+            <p className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
               All router sensors, mini servers, and IP cameras look healthy.
             </p>
           ) : (
-            <div className="space-y-1.5">
+            <div className="max-h-72 space-y-1 overflow-y-auto pr-0.5">
               {activeAlerts.map((a) => (
                 <button
                   key={a.id}
@@ -680,7 +695,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     onSelectSection(a.target)
                     setAlertsOpen(false)
                   }}
-                  className="flex w-full items-start gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-slate-900/[0.04] dark:hover:bg-white/[0.06]"
+                  className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-slate-900/[0.045] dark:hover:bg-white/[0.06]"
                 >
                   <AlertTriangle
                     className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
@@ -688,8 +703,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                     }`}
                   />
                   <div className="min-w-0">
-                    <div className="font-semibold text-slate-800 dark:text-slate-100">{a.title}</div>
-                    <div className="text-[11px] text-slate-400">{a.detail}</div>
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">{a.title}</div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">{a.detail}</div>
                   </div>
                 </button>
               ))}
@@ -700,8 +715,8 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Global Search Quick-Jump Results Panel */}
       {showResults && (
-        <div className="glass-navbar absolute right-0 left-0 top-full z-40 mt-2 max-h-[65vh] overflow-y-auto rounded-2xl bg-white/[0.98] p-3 shadow-2xl dark:bg-slate-900/[0.98]">
-          <div className="mb-2 flex items-center justify-between px-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="glass-dropdown absolute right-0 left-0 top-full z-40 mt-2 max-h-[65vh] overflow-y-auto rounded-2xl p-3">
+          <div className="mb-2.5 flex items-center justify-between border-b border-slate-200/70 px-1.5 pb-2 text-[11px] text-slate-600 dark:border-white/[0.08] dark:text-slate-400">
             <span>
               {searchResults.total > 0
                 ? `${searchResults.total} matching item${searchResults.total === 1 ? '' : 's'} across dashboard`
@@ -710,7 +725,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               type="button"
               onClick={() => setDropdownOpen(false)}
-              className="text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+              className="rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 hover:underline dark:text-sky-400"
             >
               Close
             </button>
@@ -718,7 +733,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           {searchResults.servers.length > 0 && (
             <div className="mb-2.5">
-              <div className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <div className="mb-1 px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Mini Servers
               </div>
               <div className="space-y-1">
@@ -733,15 +748,15 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-sky-500/10"
                   >
                     <span className="flex min-w-0 items-center gap-2">
-                      <Server className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-                      <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                      <Server className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                      <span className="truncate font-semibold text-slate-900 dark:text-slate-100">
                         {srv.name}
                       </span>
-                      <span className="font-mono-tabular shrink-0 text-[11px] text-sky-600 dark:text-sky-400">
+                      <span className="font-mono-tabular shrink-0 text-[11px] text-sky-700 dark:text-sky-400">
                         {srv.ip}
                       </span>
                     </span>
-                    <span className="shrink-0 text-[10.5px] text-slate-400">
+                    <span className="font-mono-tabular shrink-0 text-[10.5px] text-slate-600 dark:text-slate-400">
                       {srv.tempC}°C · {srv.status}
                     </span>
                   </button>
@@ -752,7 +767,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           {searchResults.cameras.length > 0 && (
             <div className="mb-2.5">
-              <div className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <div className="mb-1 px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 IP Cameras
               </div>
               <div className="space-y-1">
@@ -767,15 +782,15 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-sky-500/10"
                   >
                     <span className="flex min-w-0 items-center gap-2">
-                      <Camera className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-                      <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                      <Camera className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                      <span className="truncate font-semibold text-slate-900 dark:text-slate-100">
                         {cam.name}
                       </span>
-                      <span className="font-mono-tabular shrink-0 text-[11px] text-sky-600 dark:text-sky-400">
+                      <span className="font-mono-tabular shrink-0 text-[11px] text-sky-700 dark:text-sky-400">
                         {cam.ip}
                       </span>
                     </span>
-                    <span className="shrink-0 text-[10.5px] text-slate-400">
+                    <span className="shrink-0 text-[10.5px] text-slate-600 dark:text-slate-400">
                       {cam.location || cam.brand} · {cam.status}
                     </span>
                   </button>
@@ -786,7 +801,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           {searchResults.clients.length > 0 && (
             <div className="mb-2.5">
-              <div className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <div className="mb-1 px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 LAN Clients
               </div>
               <div className="space-y-1">
@@ -801,15 +816,15 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-sky-500/10"
                   >
                     <span className="flex min-w-0 items-center gap-2">
-                      <Laptop className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-                      <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                      <Laptop className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                      <span className="truncate font-medium text-slate-900 dark:text-slate-100">
                         {c.hostname}
                       </span>
-                      <span className="font-mono-tabular shrink-0 text-[11px] text-slate-500">
+                      <span className="font-mono-tabular shrink-0 text-[11px] text-slate-600 dark:text-slate-400">
                         {c.ip}
                       </span>
                     </span>
-                    <span className="font-mono-tabular hidden shrink-0 text-[10.5px] text-slate-400 sm:inline">
+                    <span className="font-mono-tabular hidden shrink-0 text-[10.5px] text-slate-600 dark:text-slate-400 sm:inline">
                       {c.mac}
                     </span>
                   </button>
@@ -820,7 +835,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           {searchResults.interfaces.length > 0 && (
             <div className="mb-2.5">
-              <div className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <div className="mb-1 px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Network Interfaces
               </div>
               <div className="space-y-1">
@@ -835,12 +850,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-sky-500/10"
                   >
                     <span className="flex min-w-0 items-center gap-2">
-                      <Network className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                      <span className="truncate font-medium text-slate-800 dark:text-slate-100">
+                      <Network className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span className="truncate font-medium text-slate-900 dark:text-slate-100">
                         {i.name} ({i.device})
                       </span>
                     </span>
-                    <span className="font-mono-tabular shrink-0 text-[11px] text-slate-400">
+                    <span className="font-mono-tabular shrink-0 text-[11px] text-slate-600 dark:text-slate-400">
                       {i.ipv4}
                     </span>
                   </button>
@@ -851,7 +866,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           {searchResults.processes.length > 0 && (
             <div className="mb-2.5">
-              <div className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <div className="mb-1 px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Processes
               </div>
               <div className="space-y-1">
@@ -866,12 +881,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-sky-500/10"
                   >
                     <span className="flex min-w-0 items-center gap-2">
-                      <Activity className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-                      <span className="truncate font-mono-tabular text-[11px] text-slate-700 dark:text-slate-200">
+                      <Activity className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                      <span className="truncate font-mono-tabular text-[11px] text-slate-800 dark:text-slate-200">
                         {p.command}
                       </span>
                     </span>
-                    <span className="font-mono-tabular shrink-0 text-[10.5px] text-slate-400">
+                    <span className="font-mono-tabular shrink-0 text-[10.5px] text-slate-600 dark:text-slate-400">
                       PID {p.pid}
                     </span>
                   </button>
@@ -882,7 +897,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           {searchResults.logs.length > 0 && (
             <div className="mb-2.5">
-              <div className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <div className="mb-1 px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 System Logs
               </div>
               <div className="space-y-1">
@@ -896,11 +911,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                     }}
                     className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-sky-500/10"
                   >
-                    <TerminalSquare className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                    <span className="shrink-0 font-mono-tabular text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                    <TerminalSquare className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span className="shrink-0 font-mono-tabular text-[11px] font-semibold text-slate-800 dark:text-slate-200">
                       {l.daemon}
                     </span>
-                    <span className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="truncate text-[11px] text-slate-600 dark:text-slate-400">
                       {l.message}
                     </span>
                   </button>
@@ -911,7 +926,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           {searchResults.apps.length > 0 && (
             <div>
-              <div className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <div className="mb-1 px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Shortcuts
               </div>
               <div className="space-y-1">
@@ -927,10 +942,11 @@ export const TopBar: React.FC<TopBarProps> = ({
                       onClick={() => setDropdownOpen(false)}
                       className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs transition-colors hover:bg-sky-500/10"
                     >
-                      <span className="truncate font-medium text-slate-800 dark:text-slate-100">
-                        {app.name} <span className="text-slate-400">· {app.subtitle}</span>
+                      <span className="truncate font-medium text-slate-900 dark:text-slate-100">
+                        {app.name}{' '}
+                        <span className="text-slate-600 dark:text-slate-400">· {app.subtitle}</span>
                       </span>
-                      <ExternalLink className="h-3 w-3 shrink-0 text-slate-400" />
+                      <ExternalLink className="h-3 w-3 shrink-0 text-slate-500 dark:text-slate-400" />
                     </a>
                   )
                 })}

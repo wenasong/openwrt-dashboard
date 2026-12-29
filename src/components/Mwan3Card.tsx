@@ -29,10 +29,22 @@ interface Mwan3CardProps {
 
 function transportIcon(iface: Mwan3InterfaceStatus) {
   const hint = `${iface.transport} ${iface.device} ${iface.protocol}`.toLowerCase()
-  if (hint.includes('wi-fi') || hint.includes('wifi') || hint.includes('phy') || hint.includes('wlan')) {
+  if (
+    hint.includes('wi-fi') ||
+    hint.includes('wifi') ||
+    hint.includes('phy') ||
+    hint.includes('wlan')
+  ) {
     return Wifi
   }
-  if (hint.includes('lte') || hint.includes('5g') || hint.includes('modem') || hint.includes('wwan') || hint.includes('qmi') || hint.includes('mbim')) {
+  if (
+    hint.includes('lte') ||
+    hint.includes('5g') ||
+    hint.includes('modem') ||
+    hint.includes('wwan') ||
+    hint.includes('qmi') ||
+    hint.includes('mbim')
+  ) {
     return Radio
   }
   if (hint.includes('ge') || hint.includes('eth') || hint.includes('sfp')) {
@@ -51,7 +63,7 @@ function getStatusBadge(iface: Mwan3InterfaceStatus): {
   if (iface.active && norm === 'online') {
     return {
       label: 'Active',
-      badgeClass: 'bg-emerald-500/15 text-emerald-700 ring-emerald-500/30 dark:text-emerald-300',
+      badgeClass: 'bg-emerald-500/15 text-emerald-700 ring-emerald-500/35 dark:text-emerald-300',
       dotClass: 'bg-emerald-500',
       pulse: true,
     }
@@ -83,14 +95,16 @@ function getStatusBadge(iface: Mwan3InterfaceStatus): {
   if (norm === 'disabled') {
     return {
       label: 'Disabled',
-      badgeClass: 'bg-slate-500/12 text-slate-600 ring-slate-500/20 dark:text-slate-400',
+      badgeClass:
+        'bg-slate-500/12 text-slate-600 ring-slate-500/20 dark:bg-white/[0.06] dark:text-slate-400 dark:ring-white/10',
       dotClass: 'bg-slate-400 dark:bg-slate-500',
       pulse: false,
     }
   }
   return {
     label: iface.status || 'Unknown',
-    badgeClass: 'bg-slate-500/12 text-slate-600 ring-slate-500/20 dark:text-slate-400',
+    badgeClass:
+      'bg-slate-500/12 text-slate-600 ring-slate-500/20 dark:bg-white/[0.06] dark:text-slate-400 dark:ring-white/10',
     dotClass: 'bg-slate-400',
     pulse: false,
   }
@@ -100,43 +114,36 @@ function trackDotClass(status: Mwan3TrackTarget['status']): string {
   const s = (status || '').toLowerCase()
   if (s === 'up' || s === 'online') return 'bg-emerald-500'
   if (s === 'down' || s === 'offline') return 'bg-rose-500'
-  if (s === 'skipped') return 'bg-sky-400/70'
+  if (s === 'skipped') return 'bg-sky-400/80'
   return 'bg-slate-400 dark:bg-slate-500'
 }
 
 export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPaths }) => {
   const interfaces = Array.isArray(mwan3.interfaces) ? mwan3.interfaces : []
   const policies = Array.isArray(mwan3.policies) ? mwan3.policies : []
-  const activeIfaceObj = interfaces.find(
-    (i) => i.id === mwan3.activeInterface || i.active
-  )
+  const activeIfaceObj = interfaces.find((i) => i.id === mwan3.activeInterface || i.active)
   const activeDisplayName =
     activeIfaceObj?.name || (mwan3.activeInterface ? mwan3.activeInterface.toUpperCase() : 'None')
 
-  const mwanLuciHref = resolveRouterLink(
-    '/cgi-bin/luci/admin/status/mwan3',
-    routerUrl,
-    luciPaths
-  )
+  const mwanLuciHref = resolveRouterLink('/cgi-bin/luci/admin/status/mwan3', routerUrl, luciPaths)
   const mwanLuciTarget = getLinkTarget(mwanLuciHref)
 
-  const activePolicyObj =
-    policies.find((p) => p.name === mwan3.activePolicy) ?? policies[0]
+  const activePolicyObj = policies.find((p) => p.name === mwan3.activePolicy) ?? policies[0]
 
   return (
     <section className="glass-panel rounded-3xl p-4 sm:p-5">
       {/* Header Row */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500/18 via-sky-500/15 to-indigo-500/18 text-emerald-600 ring-1 ring-emerald-500/25 dark:text-emerald-400">
-            <GitBranch className="h-5 w-5" />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500/18 via-sky-500/15 to-indigo-500/18 text-emerald-600 ring-1 ring-emerald-500/25 dark:text-emerald-400">
+            <GitBranch className="h-4.5 w-4.5" />
           </div>
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                Multi-WAN Failover
-              </span>
-              <span className="rounded-full bg-slate-900/[0.05] px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-600 dark:bg-white/[0.08] dark:text-slate-300">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
+                Multi-WAN Status
+              </h3>
+              <span className="rounded-md bg-slate-900/[0.06] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-600 dark:bg-white/[0.08] dark:text-slate-300">
                 mwan3
               </span>
               <span
@@ -160,14 +167,14 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
                 </span>
               )}
               {mwan3.activePolicy && (
-                <span className="rounded-full bg-indigo-500/12 px-2.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-500/20 dark:text-indigo-300">
+                <span className="rounded-full bg-indigo-500/12 px-2.5 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-indigo-700 ring-1 ring-indigo-500/20 dark:text-indigo-300">
                   Policy: {mwan3.activePolicy}
                 </span>
               )}
             </div>
-            <h3 className="mt-0.5 text-base font-semibold tracking-tight text-slate-900 dark:text-white sm:text-lg">
-              Multi-WAN Status
-            </h3>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Live uplink failover order, active routing share, and reachability probes
+            </p>
           </div>
         </div>
 
@@ -175,7 +182,7 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
           href={mwanLuciHref}
           target={mwanLuciTarget}
           rel={mwanLuciTarget === '_blank' ? 'noreferrer' : undefined}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-white/12 dark:text-slate-100 dark:hover:bg-white/20"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-white/12 dark:text-slate-100 dark:hover:bg-white/20"
         >
           Multi-WAN LuCI
           <ExternalLink className="h-3 w-3 opacity-80" />
@@ -183,12 +190,15 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
       </div>
 
       {/* WAN Uplinks Grid (Sorted by Failover Tier / Metric) */}
-      <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {interfaces.map((iface) => {
           const Icon = transportIcon(iface)
           const badge = getStatusBadge(iface)
           const targets = Array.isArray(iface.trackTargets) ? iface.trackTargets : []
-          const isOnline = (iface.status || '').toLowerCase() === 'online'
+          const normStatus = (iface.status || '').toLowerCase()
+          const isOnline = normStatus === 'online'
+          const isMuted = !iface.active && !isOnline
+          const sharePct = Math.max(0, Math.min(100, Math.round(Number(iface.trafficPercent || 0))))
           const durationLabel =
             isOnline && (iface.onlineSeconds > 0 || iface.uptimeSeconds > 0)
               ? `Up ${formatShortUptime(iface.onlineSeconds || iface.uptimeSeconds)}`
@@ -199,25 +209,32 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
           return (
             <div
               key={iface.id}
-              className={`flex flex-col justify-between rounded-2xl p-3.5 transition-all ${
+              className={`flex h-full flex-col justify-between rounded-2xl p-3.5 transition-all ${
                 iface.active
-                  ? 'border border-emerald-500/45 bg-emerald-500/[0.06] ring-1 ring-emerald-500/20 dark:border-emerald-400/35 dark:bg-emerald-500/[0.08]'
-                  : 'glass-inset'
+                  ? 'border border-emerald-500/50 bg-gradient-to-b from-emerald-500/[0.10] to-emerald-500/[0.02] shadow-sm shadow-emerald-500/10 ring-1 ring-emerald-500/25 dark:border-emerald-400/45 dark:from-emerald-500/[0.14] dark:to-emerald-500/[0.03]'
+                  : isMuted
+                    ? 'glass-inset opacity-80 hover:opacity-100'
+                    : 'glass-inset hover:border-sky-400/40'
               }`}
             >
               <div>
                 {/* Tier / Metric + Status Pill */}
                 <div className="flex items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5">
-                    <span className="rounded-md bg-slate-900/[0.06] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-slate-600 dark:bg-white/[0.08] dark:text-slate-300">
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold ${
+                        iface.active
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-slate-300'
+                      }`}
+                    >
                       Tier {iface.tier}
                     </span>
                     <span
                       title={`Metric ${iface.metric} · Weight ${iface.weight}`}
-                      className="font-mono-tabular text-[10px] text-slate-400"
+                      className="font-mono-tabular text-[10.5px] text-slate-500 dark:text-slate-400"
                     >
-                      M{iface.metric}
-                      {iface.trafficPercent > 0 ? ` · ${iface.trafficPercent}%` : ''}
+                      M{iface.metric} · W{iface.weight}
                     </span>
                   </div>
                   <span
@@ -233,14 +250,14 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
                 </div>
 
                 {/* Interface Name & Transport */}
-                <div className="mt-2.5 flex items-center gap-2.5">
+                <div className="mt-3 flex items-center gap-2.5">
                   <div
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ring-1 ${
                       iface.active
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        ? 'bg-emerald-500/15 text-emerald-600 ring-emerald-500/25 dark:text-emerald-400'
                         : isOnline
-                          ? 'bg-sky-500/12 text-sky-600 dark:text-sky-400'
-                          : 'bg-slate-900/[0.05] text-slate-500 dark:bg-white/[0.07] dark:text-slate-400'
+                          ? 'bg-sky-500/12 text-sky-600 ring-sky-500/20 dark:text-sky-400'
+                          : 'bg-slate-900/[0.05] text-slate-500 ring-slate-900/5 dark:bg-white/[0.06] dark:text-slate-400 dark:ring-white/10'
                     }`}
                   >
                     <Icon className="h-4.5 w-4.5" />
@@ -248,7 +265,9 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
                   <div className="min-w-0">
                     <div className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                       {iface.name}{' '}
-                      <span className="font-normal text-slate-400">· {iface.transport}</span>
+                      <span className="font-normal text-slate-500 dark:text-slate-400">
+                        · {iface.transport}
+                      </span>
                     </div>
                     <div className="font-mono-tabular truncate text-[10.5px] text-slate-500 dark:text-slate-400">
                       {iface.device || '—'} · {iface.protocol || '—'}
@@ -256,10 +275,40 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
                   </div>
                 </div>
 
+                {/* Traffic Share Progress Bar */}
+                <div className="mt-3">
+                  <div className="mb-1 flex items-center justify-between text-[10px]">
+                    <span className="font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Traffic Share
+                    </span>
+                    <span
+                      className={`font-mono-tabular font-semibold ${
+                        sharePct > 0
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {sharePct}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        iface.active
+                          ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                          : 'bg-sky-500'
+                      }`}
+                      style={{ width: `${sharePct}%` }}
+                    />
+                  </div>
+                </div>
+
                 {/* IPv4 & Live RX/TX */}
-                <div className="mt-3 space-y-1.5 rounded-xl bg-slate-900/[0.03] px-2.5 py-2 text-[11px] dark:bg-white/[0.04]">
+                <div className="mt-3 space-y-1.5 rounded-xl bg-slate-900/[0.035] px-2.5 py-2 text-[11px] dark:bg-white/[0.04]">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] uppercase tracking-wider text-slate-400">IPv4</span>
+                    <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      IPv4
+                    </span>
                     <span
                       title={iface.gateway ? `Gateway ${iface.gateway}` : undefined}
                       className="font-mono-tabular truncate font-semibold text-slate-800 dark:text-slate-100"
@@ -268,7 +317,9 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] uppercase tracking-wider text-slate-400">Rate</span>
+                    <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Rate
+                    </span>
                     <div className="flex items-center gap-2.5 font-mono-tabular font-semibold">
                       <span className="inline-flex items-center gap-0.5 text-sky-600 dark:text-sky-400">
                         <ArrowDown className="h-3 w-3" />
@@ -294,8 +345,8 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
                     <span
                       className={
                         iface.score > 0
-                          ? 'font-semibold text-emerald-600 dark:text-emerald-400'
-                          : 'text-slate-400'
+                          ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                          : 'text-slate-500 dark:text-slate-400'
                       }
                     >
                       Score {iface.score}
@@ -305,7 +356,7 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
                       className={
                         iface.lost > 0
                           ? 'font-semibold text-rose-600 dark:text-rose-400'
-                          : 'text-slate-400'
+                          : 'text-slate-500 dark:text-slate-400'
                       }
                     >
                       Lost {iface.lost}
@@ -319,12 +370,14 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
                       <span
                         key={`${iface.id}-${t.ip}`}
                         title={`${t.ip} · ${t.status}${t.latencyMs > 0 ? ` · ${t.latencyMs}ms` : ''}${t.packetLoss > 0 ? ` · ${t.packetLoss}% loss` : ''}`}
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900/[0.04] px-1.5 py-0.5 font-mono-tabular text-[9.5px] text-slate-600 dark:bg-white/[0.06] dark:text-slate-300"
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900/[0.045] px-1.5 py-0.5 font-mono-tabular text-[10px] text-slate-600 dark:bg-white/[0.06] dark:text-slate-300"
                       >
                         <span className={`h-1.5 w-1.5 rounded-full ${trackDotClass(t.status)}`} />
                         {t.ip}
                         {t.latencyMs > 0 && (
-                          <span className="text-slate-400">{Math.round(t.latencyMs)}ms</span>
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {Math.round(t.latencyMs)}ms
+                          </span>
                         )}
                       </span>
                     ))}
@@ -338,7 +391,7 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
 
       {/* Active Policy Distribution Strip */}
       {activePolicyObj && activePolicyObj.members.length > 0 && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2.5 text-[11px] text-slate-500 dark:border-white/10 dark:text-slate-400">
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-3 text-[11px] text-slate-500 dark:border-white/10 dark:text-slate-400">
           <span className="inline-flex items-center gap-1.5 font-medium">
             <Activity className="h-3.5 w-3.5 text-sky-500" />
             Active Policy Distribution (
@@ -351,7 +404,7 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
             {activePolicyObj.members.map((m) => (
               <span
                 key={`${activePolicyObj.name}-${m.interface}`}
-                className="rounded-lg bg-sky-500/10 px-2 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-sky-700 dark:text-sky-300"
+                className="rounded-lg bg-sky-500/12 px-2 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-sky-700 dark:text-sky-300"
               >
                 {m.interface.toUpperCase()} {m.percent}%
               </span>
