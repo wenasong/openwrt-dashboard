@@ -41,8 +41,9 @@ One single codebase adapts automatically to **any OpenWrt 23.05, 24.10, or SNAPS
 
 - **CPU Model, Topology & Hardware ISA** — Parses `/proc/cpuinfo` and `cpufreq` to report the real CPU model name, `xC/xT` physical-core / logical-thread count, live clock frequency (`MHz`), architecture (`x86_64`, `ARM64`, `ARM`, `MIPS`, `RISC-V`), and hardware instruction sets (`AES-NI`, `AVX-512`, `AVX2`, `SSE4.2`, `PCLMUL`, `SHA-NI`, `RDRAND`, `VT-x`, `AMD-V`, `NEON`, `CRC32`, `SVE`, `LSE`).
 - **Multi-Sensor Thermal Discovery** — Automatically reads both `/sys/class/thermal/thermal_zone*` and `/sys/class/hwmon/hwmon*/temp*_input` (CPU `coretemp` sensors, board sensors, and Wi-Fi radio thermals).
-- **Physical Ethernet Port & Bridge FDB Mapping** — Supports `swconfig`, DSA switch ports, and direct PCIe NICs (`/sys/class/net/eth0`–`eth7`) with live link speed, duplex, uniform state-driven indicators (blue when connected, muted grey when disconnected), and zero-fork Linux Bridge FDB (`/sys/class/net/br-lan/brforward`) mapping in `dashboard-telemetry` so wired clients appear on their exact physical RJ45 port inside the **Interactive Network Topology** view.
-- **Multi-WAN (`mwan3`) Failover Panel** — Automatically appears on **Overview** and **Network** whenever `mwan3` is registered on `ubus`, showing tier/metric-sorted uplinks, emerald-highlighted online & active states, active policy share, live RX/TX throughput, uptime/downtime, score/lost counts, and reachability probe targets.
+- **Physical Ethernet Port, Bridge FDB & Interactive Topology** — Supports `swconfig`, DSA switch ports, and direct PCIe NICs (`/sys/class/net/eth0`–`eth7`) with live link speed, duplex, per-port realtime `rxBps`/`txBps`, uniform state-driven indicators (blue when connected, muted grey when disconnected), and zero-fork Linux Bridge FDB (`/sys/class/net/br-lan/brforward`) + RTNETLINK `RTM_GETNEIGH` reachability so live DHCP & Static IP hosts appear on their exact physical RJ45 port inside the **Interactive Network Topology** view (zero `<foreignObject>` dual-layer mobile canvas, zero ghost `br-lan` nodes).
+- **Multi-Protocol LAN Discovery (`dashboard-discover`) & Static IP Clients** — Zero-fork `102 KB` / `284 kB` RSS C23 daemon passively listens for **LLDP**, **CDP**, **MNDP**, and **mDNS**, runs lightweight **NBNS**, **HTTP `<title>`** (`16 KiB` buffer), and built-in **IEEE OUI** vendor resolution, automatically names L2 switches on Topology, tags `clients[]` with discovery protocol badges (`LLDP`/`CDP`/`MNDP`/`mDNS`/`NBNS`/`HTTP`/`OUI`), and discovers Static IP LAN hosts across `br-lan` and VLAN subinterfaces (`br-lan.*`) alongside `DHCP` / `Static` filters.
+- **Multi-WAN (`mwan3`) Failover & Per-WAN Internet Sources** — Automatically appears on **Overview**, **Network**, and **Topology** whenever `mwan3` is registered on `ubus`, showing unified **`WAN 1` / `WAN 2` / `WAN 3` / `LTE`** labels, exact active-tier load-balanced shares (`60% / 40%`), emerald-highlighted active & Hot-Standby states, per-WAN upstream Internet Source telemetry (`publicIp`, `isp`, `asn`, `latencyMs`, `jitterMs`, `lossPct` via `dashboard-probe wan-sources`), live RX/TX speeds on Topology lines, and reachability probe targets.
 - **4G / 5G Cellular (`ModemManager`) Card** — Automatically renders a QManager-inspired cellular card whenever a ModemManager modem is detected, featuring a 5-bar signal strength meter, segmented **RSRP / RSRQ / SINR / RSSI** RF quality tiles, carrier/PLMN & SIM status, masked/toggleable ICCID & IMEI, APN/IPv4/traffic counters, and 1-click **Reconnect LTE**.
 - **GNSS Location & Stratum 1 NTP Server (`chrony` + `dashboard-gpsd`)** — Automatically renders a live GNSS + NTP card when modem GNSS or `chrony` is active, displaying fix mode (`3D Fix` / `2D Fix` / `Searching`), masked/toggleable coordinates with copy & OpenStreetMap link, altitude/speed/heading/HDOP, multi-constellation satellite counts (`GPS`, `GLONASS`, `BeiDou`, `Galileo`), `chrony` UDP `:123` LAN server status, and `GPS (SHM 0)` Stratum 1 refclock promotion alongside fallback NTP peers.
 - **Dynamic LuCI Routes & Non-Stacking Menu** — Probes registered LuCI modules so shortcuts never 404 across OpenWrt versions (`routesj` vs `routes`, `logs/syslog` vs `syslog`, `mounts` vs `system`, `modemmanager`, `wireless` vs `ttyd`). Registers **Status → Dashboard** at `order: 90` with a theme-aware embed container (`?embed=1`) so `/cgi-bin/luci/` stays native.
@@ -97,12 +98,12 @@ One single codebase adapts automatically to **any OpenWrt 23.05, 24.10, or SNAPS
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h4>🌐 Multi-WAN, Cellular, GPS/NTP &amp; Speedtest</h4>
-      Live <code>mwan3</code> failover card, QManager-style <code>ModemManager</code> 4G/5G RF card, realtime GNSS + <code>chrony</code> Stratum 1 LAN NTP server card, 24/7 multi-target ICMP probes, and on-demand router-side <strong>WAN Speedtest</strong> with gauge &amp; history.
+      <h4>🌐 Interactive Topology, Multi-WAN, Cellular &amp; GPS/NTP</h4>
+      Dual-layer mobile-safe <strong>Interactive Physical Network Topology</strong> with 1-to-1 per-WAN Internet Sources (<code>WAN 1</code>/<code>WAN 2</code>/<code>WAN 3</code>/<code>LTE</code>), live 2-line per-port TX/RX edge speeds, L2 switch auto-naming, QManager-style <code>ModemManager</code> 4G/5G RF card, realtime GNSS + <code>chrony</code> Stratum 1 LAN NTP server card, and on-demand router-side <strong>WAN Speedtest</strong>.
     </td>
     <td width="50%" valign="top">
-      <h4>🛡️ Static DHCP, MAC ACL &amp; Bandwidth Control</h4>
-      Enriches LAN/Wi-Fi clients with SSID, band, RSSI, link rate, and uptime — plus <strong>Static DHCP Leases</strong>, <strong>MAC Whitelist / Blacklist</strong>, device aliases &amp; icons, and per-client <strong>bandwidth limiting &amp; block policies</strong> via native OpenWrt <code>nftables</code> (<code>firewall4</code>) and <code>tc</code>.
+      <h4>🛡️ Static IP &amp; DHCP Clients, Discovery, ACL &amp; QoS</h4>
+      Combines DHCP leases with RTNETLINK-verified <strong>Static IP LAN hosts</strong> (<code>Online</code> vs <code>Idle</code>, <code>DHCP</code> / <code>Static</code> filters) enriched with <strong>LLDP/CDP/MNDP/mDNS/NBNS/HTTP/OUI</strong> discovery badges, physical RJ45 port tags, <strong>Static DHCP Leases</strong>, <strong>MAC Whitelist / Blacklist</strong>, device aliases &amp; icons, and per-client <strong>bandwidth limiting &amp; block policies</strong> via native OpenWrt <code>nftables</code> (<code>firewall4</code>) and <code>tc</code>.
     </td>
   </tr>
   <tr>
@@ -128,10 +129,10 @@ flowchart LR
   end
 
   subgraph Router["OpenWrt Router (23.05 / 24.10 / SNAPSHOT)"]
-    UHTTPD["uhttpd (:80 / :443)<br/>Serves /www/dashboard (.gz)"]
+    UHTTPD["uhttpd (:80 / :443)<br/>Root / -&gt; /www/dashboard/ (.gz)"]
     CGI["FTLC C23 CGI Fast-Path (x86_64 default)<br/>/www/cgi-bin/dashboard-api (~12ms local)"]
     LUA["Lua CGI Backend (fallback &amp; mutations)<br/>/usr/sbin/dashboard-api-lua"]
-    NATIVE["FTLC C23 Daemons &amp; Probers<br/>dashboard-telemetry · dashboard-probe<br/>dashboard-gpsd (SHM 0 -&gt; chrony :123)"]
+    NATIVE["FTLC C23 Daemons &amp; Probers<br/>dashboard-telemetry · dashboard-probe<br/>dashboard-discover · dashboard-gpsd (SHM 0 -&gt; chrony)"]
     HELPERS["Helper Scripts &amp; Cron<br/>alert-monitor · client-control<br/>schedule-runner · speedtest · updater"]
     SYS["OpenWrt ubus · /proc · /sys/class/hwmon<br/>mwan3 · mmcli · chrony · nftables · /etc/dashboard"]
   end
@@ -166,29 +167,30 @@ flowchart LR
 
 ## ⚡ FTLC C23 Native Acceleration (Default on `x86_64`)
 
-On `x86_64` OpenWrt routers, **`deploy/install-openwrt.ps1`** and **`deploy/install-openwrt.sh`** automatically compile, ISA-audit, and deploy **5 zero-dependency C23 static binaries** built with **[FTLC](https://rysana.com/ftlc) `0.5.4`** (`-O3 -march=x86-64 -mno-fma -mno-avx -Wall`). Every executable `PT_LOAD` (`R E`) segment is audited by `readelf` + `objdump` for **0** AVX/AVX2/AVX-512/FMA/BMI1/BMI2 opcodes so low-power Atom/Silvermont CPUs run safely with zero `SIGILL` risk. On `ARM64`, `ARM`, `MIPS`, and `RISC-V` routers (or when passing `-SkipFtlc` / `SKIP_FTLC=1`), the dashboard automatically falls back to pure Lua/Python with zero configuration changes (see [ADR-004](docs/decisions/ADR-004-ftlc-native-c23-accelerators.md)).
+On `x86_64` OpenWrt routers, **`deploy/install-openwrt.ps1`** and **`deploy/install-openwrt.sh`** automatically compile, ISA-audit, and deploy **6 zero-dependency C23 static binaries** built with **[FTLC](https://rysana.com/ftlc) `0.5.4`** (`-O3 -march=x86-64 -mno-fma -mno-avx -Wall`). Every executable `PT_LOAD` (`R E`) segment is audited by `readelf` + `objdump` for **0** AVX/AVX2/AVX-512/FMA/BMI1/BMI2 opcodes so low-power Atom/Silvermont CPUs run safely with zero `SIGILL` risk. On `ARM64`, `ARM`, `MIPS`, and `RISC-V` routers (or when passing `-SkipFtlc` / `SKIP_FTLC=1`), the dashboard automatically falls back to pure Lua/Python with zero configuration changes (see [ADR-004](docs/decisions/ADR-004-ftlc-native-c23-accelerators.md) and [ADR-006](docs/decisions/ADR-006-ftlc-lan-discovery-and-rtnetlink-reachability.md)).
 
 | Binary (`openwrt/native/*.c`) | Size | Router Path | Role |
 | :--- | ---: | :--- | :--- |
-| **`dashboard-cgi`** | `64,512 B` | `/www/cgi-bin/dashboard-api` | Zero-Lua-VM warm `GET ?action=overview` fast-path (`system.telemetryEngine = "ftlc-c23-cgi"`), C-level CORS & session auth, transparent `execv` to `/usr/sbin/dashboard-api-lua` on mutations/`force=1`/stale meta |
-| **`dashboard-telemetry`** | `146,560 B` | `/usr/sbin/dashboard-telemetry` | Single zero-fork syscall collector (`~11 ms`): CPU/ISA/topology, thermals, RAM, storage, net rates, switch ports, conntrack, top 12 processes, ARP, DHCP leases/static config, and `luciPaths` |
-| **`dashboard-probe`** | `74,496 B` | `/usr/sbin/dashboard-probe` | Non-blocking `poll()` parallel ICMP/TCP/HTTP prober used by `dashboard-api`, `dashboard-alert-monitor`, and `dashboard-speedtest` |
-| **`dashboard-gpsd`** | `104,832 B` | `/usr/sbin/dashboard-gpsd` | `168 kB` RSS GNSS NMEA daemon (serial + `mmcli` fallback) feeding `chrony` SysV SHM unit 0 (`0x4e545030`) and atomic `/tmp/dashboard-{gps,ntp}.json` |
+| **`dashboard-cgi`** | `64,896 B` | `/www/cgi-bin/dashboard-api` | Zero-Lua-VM warm `GET ?action=overview` fast-path (`system.telemetryEngine = "ftlc-c23-cgi"`), C-level CORS &amp; session auth, live `rxBps`/`txBps` + `neighbors` pass-through, transparent `execv` to `/usr/sbin/dashboard-api-lua` on mutations/`force=1`/stale meta |
+| **`dashboard-telemetry`** | `160,768 B` | `/usr/sbin/dashboard-telemetry` | Single zero-fork syscall collector (`~11.5 ms`): CPU/ISA/topology, thermals, RAM, storage, net rates &amp; per-port `rxBps`/`txBps`, UP-port Linux bridge FDB (`brforward`), RTNETLINK `RTM_GETNEIGH` reachability, conntrack, top 12 processes, DHCP/static leases, `/etc/hosts`, router `localMacs`, `wanSources`, `neighbors`, and `luciPaths` |
+| **`dashboard-probe`** | `106,688 B` | `/usr/sbin/dashboard-probe` | Non-blocking `poll()` parallel ICMP/TCP/HTTP prober + `wan-sources` (`SO_MARK` + `SO_BINDTODEVICE` per-WAN ICMP &amp; GeoIP caching to `/tmp/dashboard-wan-sources.json`) used by `dashboard-api`, `dashboard-alert-monitor`, and `dashboard-speedtest` |
+| **`dashboard-discover`** | `102,208 B` | `/usr/sbin/dashboard-discover` | `~284 kB` RSS `procd` multi-protocol LAN discovery daemon: passive L2 **LLDP** (`0x88cc`) / **CDP** (`0x2000`), UDP **MNDP** (`:5678`) / **mDNS** (`:5353` + PTR), active **NBNS** (`:137`), **HTTP `<title>`** (`:80`/`:18789`, `16 KiB` buffer), and IEEE **OUI** lookup into `/tmp/dashboard-neighbors.json` |
+| **`dashboard-gpsd`** | `104,832 B` | `/usr/sbin/dashboard-gpsd` | `168 kB` RSS GNSS NMEA daemon (serial + `mmcli` fallback + XTRA3/NTP UTC assist) feeding `chrony` SysV SHM unit 0 (`0x4e545030`) and atomic `/tmp/dashboard-{gps,ntp}.json` |
 | **`node-agent`** | `104,128 B` | `/www/dashboard/agent/node-agent-x86_64` | `160 kB` RSS telemetry daemon for `x86_64` Linux mini servers (auto-installed by `install-agent.sh` with Python/`ucode` fallback on ARM64/ARM) |
 
 ### Verified Live Benchmarks (Intel Atom C2358 @ 1.74 GHz, OpenWrt SNAPSHOT `r39880`, Kernel `6.18.68`)
 
-| Benchmark Metric | Pure Lua Baseline | Old FTLC `0.4.26` | FTLC `0.5.4` (Telemetry+Probe) | FTLC `0.5.4` Default (`dashboard-cgi` + 5 binaries) | Gain vs. Baseline |
+| Benchmark Metric | Pure Lua Baseline | Old FTLC `0.4.26` | FTLC `0.5.4` (Telemetry+Probe) | FTLC `0.5.4` Default (`dashboard-cgi` + 6 binaries) | Gain vs. Baseline |
 | :--- | ---: | ---: | ---: | ---: | :--- |
 | **Warm `overview`** (on-router direct, 10×) | `~309 ms` | — | `~130 ms` (Lua+FTLC) | **`11.1 ms` min / `12.8 ms` avg / `13.0 ms` med** | **~24× faster** |
-| **Warm `overview`** (LAN `curl.exe`, 10×, `ftlc-c23-cgi`) | `~364 ms` | — | `~342 ms` | **`21.1 ms` min / `22.1 ms` med** *(9/10 `21–38 ms`)* | **~16.5× faster** |
+| **Warm `overview`** (LAN `curl.exe`, `ftlc-c23-cgi`) | `~364 ms` | — | `~342 ms` | **`20.4–26.4 ms` median** *(with FDB + RTNETLINK + discovery)* | **~14–17× faster** |
 | **Warm `overview`** (PowerShell `IWR`, 10×, same client) | `359.5 / 364.3 / 364.7 ms` | — | `340.2 / 351.9 / 342.6 ms` | **`89.8 / 104.3 / 100.4 ms`** *(min/avg/med)* | **3.63× faster** |
 | **Fresh `overview&force=1`** (3× min / avg / med) | `1,560.7 / 1,667.9 / 1,564.1 ms` | — | `560.1 / 805.7 / 896.8 ms` | **`438.2 / 693.3 / 720.6 ms`** | **2.41× faster avg** (`3.56×` min) |
 | **3-binary C23 compile** (`ftlc -O3`, avg / min) | N/A | `1,175.8 / 938.9 ms` | **`582.6 / 523.9 ms`** | **`582.6 / 523.9 ms`** | **2.02× faster** compile |
-| **`dashboard-telemetry`** standalone (avg / min) | N/A | `10.82 / 10.73 ms` | `10.75 / 9.34 ms` | **`11.11 / 10.08 ms`** *(+`arp`/`dhcp`/`luciPaths`)* | 0 shell forks |
+| **`dashboard-telemetry`** standalone (avg / min) | N/A | `10.82 / 10.73 ms` | `10.75 / 9.34 ms` | **`11.51 / 10.28 ms`** *(+`bridgeFdb`/`RTM_GETNEIGH`/`rxBps`)* | 0 shell forks |
 | **`dashboard-probe isp`** (3 targets × 2 ICMP, avg) | ~`1,100 ms` | `46.34 ms` | **`45.92 ms`** | **`45.92 ms`** | **~24× faster** |
-| **`node-agent` / `dashboard-gpsd`** (`VmRSS`) | ~`14 MB` (`python3`) | `168 kB` (`node-agent`) | `160 kB` (`node-agent`) | **`160 kB`** / **`168 kB`** | **~85× less RAM** |
-| **Atom C2358 ISA audit** (`PT_LOAD R E`) | N/A | `0` AVX/FMA/BMI2 | `0` AVX/FMA/BMI2 | **`0` AVX/FMA/BMI2 across all 5 binaries** | 0 `SIGILL` risk |
+| **Daemons (`node-agent` / `gpsd` / `discover` `VmRSS`)** | ~`14 MB` (`python3`) | `168 kB` (`node-agent`) | `160 kB` (`node-agent`) | **`160 kB`** / **`168 kB`** / **`284 kB`** | **50–85× less RAM** |
+| **Atom C2358 ISA audit** (`PT_LOAD R E`) | N/A | `0` AVX/FMA/BMI2 | `0` AVX/FMA/BMI2 | **`0` AVX/FMA/BMI2 across all 6 binaries** | 0 `SIGILL` risk |
 
 ---
 
@@ -224,6 +226,7 @@ chmod +x deploy/install-openwrt.sh
 
 | Endpoint | URL (Standard Port `80`) |
 | :--- | :--- |
+| **Gateway Root (Default Redirect to Dashboard)** | `http://<ROUTER_IP>/` *(zero-flash dark redirect to `/dashboard/`; original LuCI redirect backed up at `/www/index.html.luci.bak`)* |
 | **Standalone Dashboard (PWA)** | `http://<ROUTER_IP>/dashboard/` |
 | **Inside OpenWrt LuCI (`Status → Dashboard`)** | `http://<ROUTER_IP>/cgi-bin/luci/admin/status/dashboard` |
 | **Native LuCI Overview (Unchanged)** | `http://<ROUTER_IP>/cgi-bin/luci/` |
@@ -312,7 +315,7 @@ Prefer an agentless setup? Each mini server can also be monitored via **SSH Key*
 | :--- | :--- |
 | `npm run dev` | Start Vite dev server proxying `/cgi-bin/dashboard-api` to `VITE_OPENWRT_URL` (default `http://192.168.1.1`) |
 | `npm run build` | Type-check (`tsc -b`), emit `dist/version.json`, and build production assets to `dist/` |
-| `npm run build:ftlc` | Compile all 5 `openwrt/native/*.c` C23 accelerators via FTLC and run the Atom C2358 ISA safety audit |
+| `npm run build:ftlc` | Compile all 6 `openwrt/native/*.c` C23 accelerators via FTLC and run the Atom C2358 ISA safety audit |
 | `npm run preview` | Preview built `dist/` locally |
 | `.\deploy\install-openwrt.ps1 -Target root@<IP> [-SkipFtlc]` | Build SPA + default FTLC C23 binaries and deploy from Windows PowerShell |
 | `[SKIP_FTLC=1] ./deploy/install-openwrt.sh root@<IP>` | Build SPA + default FTLC C23 binaries and deploy from Linux/macOS/WSL |
@@ -328,6 +331,9 @@ VITE_OPENWRT_URL=http://<ROUTER_IP> npm run dev
 - [ADR-002: Standard Port 80 & Modern JS LuCI Integration](docs/decisions/ADR-002-modern-luci-integration-and-port80.md)
 - [ADR-003: Multi-WAN Active Uplink Resolution & Flash-Friendly Caching](docs/decisions/ADR-003-multiwan-telemetry-and-nand-wear.md)
 - [ADR-004: Adopt FTLC C23 Native Accelerators as Default on x86_64 with Automatic Lua Fallback](docs/decisions/ADR-004-ftlc-native-c23-accelerators.md)
+- [ADR-005: Interactive Physical Network Topology, Mobile Dual-Layer Rendering & Root `/` Dashboard Entry](docs/decisions/ADR-005-interactive-topology-and-root-dashboard-entry.md)
+- [ADR-006: FTLC C23 Multi-Protocol LAN Discovery (`dashboard-discover`) & RTNETLINK Client Reachability](docs/decisions/ADR-006-ftlc-lan-discovery-and-rtnetlink-reachability.md)
+- [ADR-007: Dual-WAN Multi-Stream Load Balancing, CAKE Ingress Shaping & `firewall4` Offload Constraints](docs/decisions/ADR-007-dualwan-load-balance-cake-and-fw4-offload.md)
 
 ### Contributing
 This repository uses **[Conventional Commits v1.0.0](https://www.conventionalcommits.org/)**. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines and local hook setup.

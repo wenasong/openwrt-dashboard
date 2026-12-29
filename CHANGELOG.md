@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.1.0] - 2026-12-29
 
 ### Added
+- **GNSS XTRA3 Ephemeris & NTP UTC Assistance**: `dashboard-gpsd` automatically fetches and injects XTRA3 ephemeris data and NTP UTC time over WAN to accelerate cold/passive-antenna GNSS lock on supported cellular modems (`5c0a62a`).
+- **Architecture Decision Records (`ADR-004`–`ADR-007`)**: Updated [ADR-004](docs/decisions/ADR-004-ftlc-native-c23-accelerators.md) for all 6 FTLC `0.5.4` binaries, and added [ADR-005](docs/decisions/ADR-005-interactive-topology-and-root-dashboard-entry.md) (dual-layer mobile Topology, 1-to-1 per-WAN sources & root `/` redirect), [ADR-006](docs/decisions/ADR-006-ftlc-lan-discovery-and-rtnetlink-reachability.md) (`dashboard-discover` & RTNETLINK reachability), and [ADR-007](docs/decisions/ADR-007-dualwan-load-balance-cake-and-fw4-offload.md) (Dual-WAN `60%/40%` load balancing, CAKE ingress shaping & `firewall4` offload constraints).
 - **Multi-Protocol LAN Discovery (`dashboard-discover`) & Realtime Per-Port Topology Rates**:
   - Added FTLC `0.5.4` C23 zero-fork discovery daemon (`openwrt/native/dashboard-discover.c` + `openwrt/etc/init.d/dashboard-discover`, `102 KB` static ELF, `~280 kB` VmRSS, `0` AVX/FMA/BMI2) supporting passive L2 **LLDP** (`0x88cc`) / **CDP** (`0x2000`), **MNDP** (UDP `:5678`), **mDNS** (UDP `:5353` + reverse PTR), **NetBIOS NBSTAT** (UDP `:137`), non-blocking **HTTP `<title>`** (`:80`/`:18789`, 16 KiB buffer), and built-in IEEE **OUI** vendor lookup, atomically writing `/tmp/dashboard-neighbors.json`.
   - Exposed live per-port `rxBps`/`txBps` on `switchPorts[]` (`GE1`–`GE4`) and `interfaces[]`, filtered local router MACs out of `clients[]`, merged `neighbors[]` + client `discoveryProto`/`deviceModel`/`vendor`/`remotePort` in `dashboard-telemetry`, `dashboard-cgi`, and `dashboard-api`.
@@ -49,7 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Standard OpenWrt client enrichment via `iw dev <ap> station dump` (Wi-Fi SSID, band, RSSI, link rate, connected uptime) and `ip -4 neigh show dev br-lan`.
 - Modern JS LuCI integration (`/usr/share/luci/menu.d/luci-app-dashboard.json` and `/www/luci-static/resources/view/status/dashboard.js`).
 - Deployment scripts `deploy/install-openwrt.ps1` and `deploy/install-openwrt.sh` with automatic `apk`/`opkg` Lua dependency installation and `/etc/sysupgrade.conf` persistence.
-- Architecture Decision Records in `docs/decisions/` (`ADR-001` through `ADR-004`).
+- Architecture Decision Records in `docs/decisions/` (`ADR-001` through `ADR-007`).
 
 ### Changed
 - Updated `Mwan3Card.tsx` so all `online` uplinks (both `Active` and standby `Online`, such as `WAN3`) render with clear emerald green styling instead of muted blue/grey on standby online links.
@@ -58,11 +60,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Defaulted theme to Dark Mode with a pre-paint inline `<script>` in `index.html` to eliminate white flash on first load (while keeping Light / Dark / Auto switching).
 - Multi-WAN active uplink resolution across `wan`, `wanb`, `wan2`, `wan3`, `wan4`, and `wwan` in `dashboard-api`, `dashboard-alert-monitor`, and `OverviewView.tsx`.
 - Storage mount reporting reads real filesystem types from `/proc/mounts` and deduplicates repeated mount entries.
-- Updated default UI branding, manifest, quick links (`Multi-WAN` replacing `Ruijie eWeb`), and router origin defaults from `:8088` to standard port `80` while maintaining `:8088` compatibility.
+- Updated default UI branding, manifest, quick links (`Multi-WAN` replacing legacy vendor web shortcut), and router origin defaults from `:8088` to standard port `80` while maintaining `:8088` compatibility.
 - Allowed empty-password login submission in `LoginView.tsx` for fresh OpenWrt installs before `passwd` is configured (enforced by `ubus` once set).
 
 ### Fixed
-- Eliminated ghost `br-lan` fallback nodes on Interactive Network Topology: added zero-fork RTNETLINK `RTM_GETNEIGH` NUD reachability + UP-port FDB filtering in `dashboard-telemetry.c`, 15-min `/tmp/dashboard-fdb-history.json` port cache in `dashboard-api` so unplugged/stale leases report `online: false, active: false`, and single-active-LAN-port fallback + offline-lease omission in `topologyLayout.ts`.
+- Eliminated ghost `br-lan` fallback nodes on Interactive Network Topology (`af43d5c`): added zero-fork RTNETLINK `RTM_GETNEIGH` NUD reachability + UP-port FDB filtering in `dashboard-telemetry.c`, 15-min `/tmp/dashboard-fdb-history.json` port cache in `dashboard-api` so unplugged/stale leases report `online: false, active: false`, and single-active-LAN-port fallback + offline-lease omission in `topologyLayout.ts`.
+- Avoided duplicate `"Device"` suffix in `getClientDisplayName()` (`src/utils/deviceIcons.ts`, `470f816`) when generic OUI fallback returns `"Network Device"`.
 - Fixed Interactive Network Topology blanking during mobile touch pan and pinch-zoom (`TopologyView.tsx`): eliminated SVG `<foreignObject>` + `backdrop-filter` GPU compositing failures via dual-layer vector SVG edges + `translate3d` HTML nodes, added 2-finger->1-finger re-anchoring + finite clamped viewport bounds + `touch-action: none` / Safari gesture guards, and decoupled 3s telemetry polling & `0×0` `ResizeObserver` events from resetting user pan/zoom.
 - Full-stack stability & debugging fixes: dynamic active-WAN targeting in `reconnect_wan` and frontend throughput/uptime tracking (`pickActiveWan`), atomic file writes + PID-scoped `/tmp` probe files + Lua 5.4-safe RNG in `dashboard-api` and `dashboard-alert-monitor`, syslog severity parsing, `iputils-ping` RTT parsing, `import_backup` alert cron sync, `NaN`/divide-by-zero guards, unique SVG chart gradient IDs, and dark-mode hover/contrast fixes across views.
 - Fixed LuCI menu ordering (`order: 90` in `luci-app-dashboard.json`) so `/cgi-bin/luci/` lands on native `Status -> Overview` instead of hijacking the default view with a stacked Dashboard iframe, styled the LuCI embed container (`?embed=1`) with theme-aware CSS variables, and hid duplicate LuCI sidebar shortcuts when embedded.
