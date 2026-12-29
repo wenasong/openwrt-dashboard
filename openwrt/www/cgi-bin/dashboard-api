@@ -161,7 +161,7 @@ local function run_cmd(cmd)
 	return trim(out)
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "switchPorts", "clients", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "restored" }
+local ARRAY_KEYS = { "storage", "interfaces", "switchPorts", "clients", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "restored", "trackTargets", "policies", "members" }
 
 local function fix_empty_arrays(encoded)
 	for _, k in ipairs(ARRAY_KEYS) do
@@ -1472,6 +1472,307 @@ local function read_uci_iface_option(iface_name, opt_name)
 	return ""
 end
 
+local function parse_mwan3_config()
+	local cfg = read_file("/etc/config/mwan3") or ""
+	local cur_type, cur_name = nil, nil
+	local ifaces, members, policy_members, rules = {}, {}, {}, {}
+	for line in cfg:gmatch("[^\n]+") do
+		local t, n = line:match("^config%s+(%S+)%s+['\"]?([^'\"%s]+)['\"]?")
+		if t then
+			cur_type, cur_name = t, n
+			if t == "interface" then ifaces[n] = {} end
+			if t == "member" then members[n] = {} end
+			if t == "policy" then policy_members[n] = {} end
+			if t == "rule" then rules[#rules + 1] = { _name = n } end
+		elseif cur_type == "interface" and ifaces[cur_name] then
+			local k, v = line:match("^%s*option%s+(%S+)%s+['\"]?([^'\"%s]+)['\"]?")
+			if k and v then ifaces[cur_name][k] = v end
+		elseif cur_type == "member" and members[cur_name] then
+			local k, v = line:match("^%s*option%s+(%S+)%s+['\"]?([^'\"%s]+)['\"]?")
+			if k and v then members[cur_name][k] = v end
+		elseif cur_type == "policy" and policy_members[cur_name] then
+			local v = line:match("^%s*list%s+use_member%s+['\"]?([^'\"%s]+)['\"]?")
+			if v then policy_members[cur_name][#policy_members[cur_name] + 1] = v end
+		elseif cur_type == "rule" and #rules > 0 then
+			local k, v = line:match("^%s*option%s+(%S+)%s+['\"]?([^'\"%s]+)['\"]?")
+			if k and v then rules[#rules][k] = v end
+		end
+	end
+	return {
+		interfaces = ifaces,
+		members = members,
+		policy_members = policy_members,
+		rules = rules,
+	}
+end
+
+local function detect_mwan3_active_policy(mwan3_cfg, mwan3_status)
+	local v4_policies = (type(mwan3_status) == "table" and type(mwan3_status.policies) == "table" and type(mwan3_status.policies.ipv4) == "table")
+		and mwan3_status.policies.ipv4 or {}
+	for _, r in ipairs(mwan3_cfg.rules or {}) do
+		if r.use_policy and (r._name == "default_rule_v4" or (r.dest_ip == "0.0.0.0/0" and (not r.family or r.family == "ipv4"))) then
+			return r.use_policy
+		end
+	end
+	if v4_policies.balanced then return "balanced" end
+	if v4_policies.failover then return "failover" end
+	if v4_policies.wan_wanb then return "wan_wanb" end
+	for pname, _ in pairs(v4_policies) do
+		return pname
+	end
+	return "balanced"
+end
+
+local function derive_wan_transport(dev, proto)
+	local p = string.lower(tostring(proto or ""))
+	local d = tostring(dev or "")
+	local dl = string.lower(d)
+	if p == "modemmanager" or p == "qmi" or p == "mbim" or p == "ncm" or p == "3g" or dl:match("^wwan") or dl:match("^usb") then
+		return "LTE"
+	end
+	if dl:match("^phy%d+") or dl:match("^wlan%d+") or dl:match("^ath%d+") or dl:match("^ra%d+") then
+		return "Wi-Fi"
+	end
+	local eth_n = dl:match("^eth(%d+)")
+	if eth_n then
+		return "GE" .. tostring(tonumber(eth_n) + 1)
+	end
+	if d ~= "" and not d:match("^/") then
+		return d
+	end
+	return p ~= "" and string.upper(p) or "WAN"
+end
+
+local function read_mwan3(mwan3_status, net_dump, rates)
+	if type(mwan3_status) ~= "table" or type(mwan3_status.interfaces) ~= "table" then
+		return {
+			present = false,
+			activePolicy = "",
+			activeInterface = "",
+			onlineCount = 0,
+			totalCount = 0,
+			interfaces = {},
+			policies = {},
+		}
+	end
+
+	local mwan3_cfg = parse_mwan3_config()
+	local active_policy = detect_mwan3_active_policy(mwan3_cfg, mwan3_status)
+
+	-- Index net_dump by interface name
+	local net_by_name = {}
+	for _, iface in ipairs((net_dump and net_dump.interface) or {}) do
+		if iface.interface then
+			net_by_name[iface.interface] = iface
+		end
+	end
+
+	-- Map policies from ubus mwan3 status (IPv4)
+	local v4_policies = (type(mwan3_status.policies) == "table" and type(mwan3_status.policies.ipv4) == "table")
+		and mwan3_status.policies.ipv4 or {}
+	local active_shares = {}
+	local active_iface = ""
+	local active_max_pct = -1
+	local active_pol_list = v4_policies[active_policy]
+	if type(active_pol_list) == "table" then
+		for _, entry in ipairs(active_pol_list) do
+			if type(entry) == "table" and entry.interface then
+				local pct = tonumber(entry.percent) or 0
+				active_shares[entry.interface] = pct
+				if pct > active_max_pct then
+					active_max_pct = pct
+					active_iface = tostring(entry.interface)
+				end
+			end
+		end
+	end
+
+	local policies = {}
+	local pol_names = {}
+	for pname, _ in pairs(v4_policies) do
+		pol_names[#pol_names + 1] = pname
+	end
+	table.sort(pol_names, function(a, b)
+		if a == active_policy then return true end
+		if b == active_policy then return false end
+		return a < b
+	end)
+	for _, pname in ipairs(pol_names) do
+		local raw_m = v4_policies[pname]
+		local mlist = {}
+		if type(raw_m) == "table" then
+			for _, entry in ipairs(raw_m) do
+				if type(entry) == "table" and entry.interface then
+					mlist[#mlist + 1] = {
+						interface = tostring(entry.interface),
+						percent = tonumber(entry.percent) or 0,
+					}
+				end
+			end
+		end
+		policies[#policies + 1] = {
+			name = pname,
+			members = mlist,
+		}
+	end
+
+	-- Lookup metric/weight per interface from active_policy members (fallback to any mwan3 member)
+	local function get_member_mw(iface_id)
+		local best_m, best_w = nil, nil
+		local check_pols = { active_policy, "balanced", "wan_wanb" }
+		for _, pname in ipairs(check_pols) do
+			for _, mname in ipairs((mwan3_cfg.policy_members or {})[pname] or {}) do
+				local m = (mwan3_cfg.members or {})[mname]
+				if m and m.interface == iface_id then
+					local met = tonumber(m.metric) or 99
+					local w = tonumber(m.weight) or 1
+					if not best_m or met < best_m then
+						best_m, best_w = met, w
+					end
+				end
+			end
+			if best_m then return best_m, best_w end
+		end
+		for _, m in pairs(mwan3_cfg.members or {}) do
+			if m.interface == iface_id then
+				local met = tonumber(m.metric) or 99
+				local w = tonumber(m.weight) or 1
+				if not best_m or met < best_m then
+					best_m, best_w = met, w
+				end
+			end
+		end
+		return best_m or 99, best_w or 1
+	end
+
+	local iface_rows = {}
+	local online_count = 0
+	for id, st in pairs(mwan3_status.interfaces) do
+		if type(st) == "table" then
+			local cfg_if = (mwan3_cfg.interfaces or {})[id] or {}
+			local family = cfg_if.family or (id:match("6$") and "ipv6" or "ipv4")
+			local enabled = (st.enabled == true)
+			-- Skip disabled IPv6 companion stubs (e.g. wan6, wanb6) so the primary uplinks stay clean
+			if enabled or family ~= "ipv6" then
+				local net_if = net_by_name[id]
+				local proto = (net_if and net_if.proto) or read_uci_iface_option(id, "proto") or "dhcp"
+				local raw_dev = (net_if and (net_if.l3_device or net_if.device)) or read_uci_iface_option(id, "device") or ""
+				local transport = derive_wan_transport(raw_dev, proto)
+				local display_dev = raw_dev
+				if display_dev == "" or display_dev:match("^/") then
+					if transport == "LTE" then
+						display_dev = (rates and rates["wwan0"]) and "wwan0" or "modem"
+					else
+						display_dev = id
+					end
+				end
+
+				local ipv4 = ""
+				local gateway = ""
+				if net_if then
+					local ips = net_if["ipv4-address"]
+					if type(ips) == "table" and #ips > 0 and ips[1].address then
+						ipv4 = tostring(ips[1].address) .. (ips[1].mask and ("/" .. tostring(ips[1].mask)) or "")
+					end
+					for _, rt in ipairs(net_if.route or {}) do
+						if rt.target == "0.0.0.0" and tonumber(rt.mask) == 0 and rt.nexthop then
+							gateway = tostring(rt.nexthop)
+							break
+						end
+					end
+				end
+
+				local r = (rates and rates[display_dev]) or { rxMbps = 0, txMbps = 0 }
+				local mw_metric, mw_weight = get_member_mw(id)
+				local net_metric = tonumber((net_if and net_if.metric) or read_uci_iface_option(id, "metric")) or 999
+				local status_str = tostring(st.status or "unknown")
+				if status_str == "online" then
+					online_count = online_count + 1
+				end
+
+				local targets = {}
+				if type(st.track_ip) == "table" then
+					for _, t in ipairs(st.track_ip) do
+						if type(t) == "table" and t.ip then
+							targets[#targets + 1] = {
+								ip = tostring(t.ip),
+								status = tostring(t.status or "unknown"),
+								latencyMs = tonumber(t.latency) or 0,
+								packetLoss = tonumber(t.packetloss) or 0,
+							}
+						end
+					end
+				end
+
+				local share_pct = active_shares[id] or 0
+				local name_up = string.upper(id)
+				iface_rows[#iface_rows + 1] = {
+					id = id,
+					name = name_up,
+					label = name_up .. " (" .. transport .. ")",
+					transport = transport,
+					device = display_dev,
+					protocol = tostring(proto),
+					family = family,
+					metric = mw_metric,
+					weight = mw_weight,
+					tier = 0,
+					status = status_str,
+					tracking = tostring(st.tracking or "unknown"),
+					enabled = enabled,
+					running = (st.running == true),
+					up = (st.up == true),
+					active = (share_pct > 0),
+					trafficPercent = share_pct,
+					ipv4 = ipv4,
+					gateway = gateway,
+					rxMbps = r.rxMbps or 0,
+					txMbps = r.txMbps or 0,
+					uptimeSeconds = tonumber(st.uptime) or 0,
+					onlineSeconds = tonumber(st.online) or 0,
+					offlineSeconds = tonumber(st.offline) or 0,
+					score = tonumber(st.score) or 0,
+					lost = tonumber(st.lost) or 0,
+					trackTargets = targets,
+					_netMetric = net_metric,
+				}
+			end
+		end
+	end
+
+	table.sort(iface_rows, function(a, b)
+		if a.metric ~= b.metric then return a.metric < b.metric end
+		if a._netMetric ~= b._netMetric then return a._netMetric < b._netMetric end
+		return a.id < b.id
+	end)
+
+	-- Fallback activeInterface if activePolicy has no active members
+	if active_iface == "" then
+		local wan_up, _, _, fallback_wan = find_active_wan(net_dump)
+		if wan_up and fallback_wan then
+			active_iface = fallback_wan
+		end
+	end
+
+	for idx, row in ipairs(iface_rows) do
+		row.tier = idx
+		if active_iface ~= "" and row.id == active_iface then
+			row.active = true
+		end
+		row._netMetric = nil
+	end
+
+	return {
+		present = (#iface_rows > 0),
+		activePolicy = active_policy,
+		activeInterface = active_iface,
+		onlineCount = online_count,
+		totalCount = #iface_rows,
+		interfaces = iface_rows,
+		policies = policies,
+	}
+end
+
 local function read_mwan3_role(iface_name, iface_up, mwan3_status)
 	if not iface_name or iface_name == "" then
 		return iface_up and "Active" or "Standby"
@@ -1496,25 +1797,9 @@ local function read_mwan3_role(iface_name, iface_up, mwan3_status)
 		end
 	end
 
-	-- Inspect /etc/config/mwan3 member metrics for this interface (lowest metric used in balanced/wan_wanb)
-	local cfg = read_file("/etc/config/mwan3") or ""
-	local cur_type, cur_name = nil, nil
-	local members = {}
-	local policy_members = {}
-	for line in cfg:gmatch("[^\n]+") do
-		local t, n = line:match("^config%s+(%S+)%s+['\"]?([^'\"%s]+)['\"]?")
-		if t then
-			cur_type, cur_name = t, n
-			if t == "member" then members[n] = {} end
-			if t == "policy" then policy_members[n] = {} end
-		elseif cur_type == "member" and members[cur_name] then
-			local k, v = line:match("^%s*option%s+(%S+)%s+['\"]?([^'\"%s]+)['\"]?")
-			if k and v then members[cur_name][k] = v end
-		elseif cur_type == "policy" and policy_members[cur_name] then
-			local v = line:match("^%s*list%s+use_member%s+['\"]?([^'\"%s]+)['\"]?")
-			if v then policy_members[cur_name][#policy_members[cur_name] + 1] = v end
-		end
-	end
+	local mwan3_cfg = parse_mwan3_config()
+	local members = mwan3_cfg.members or {}
+	local policy_members = mwan3_cfg.policy_members or {}
 
 	local best_metric = nil
 	local check_policies = { "balanced", "wan_wanb" }
@@ -2544,6 +2829,7 @@ local payload = {
 	source = "live",
 	isp = read_isp(force_probe),
 	ispHealth = probe_isp_health(net_dump, force_probe),
+	mwan3 = read_mwan3(mwan3_status, net_dump, rates),
 	cellular = read_cellular(net_dump, rates, force_probe, mwan3_status),
 	system = {
 		hostname = sys_board.hostname or "OpenWrt",

@@ -20,6 +20,7 @@ import type { DashboardSnapshot, DhcpClient, TelemetryPoint } from '../types/das
 import { formatMbps, formatShortUptime, pickActiveWan } from '../utils/format'
 import { DualThroughputChart, Sparkline } from './Charts'
 import { CellularCard } from './CellularCard'
+import { Mwan3Card } from './Mwan3Card'
 
 interface NetworkViewProps {
   snapshot: DashboardSnapshot
@@ -299,6 +300,15 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
             </div>
           </div>
         </section>
+      )}
+
+      {/* Multi-WAN (mwan3) Status Card */}
+      {snapshot.mwan3?.present && (
+        <Mwan3Card
+          mwan3={snapshot.mwan3}
+          routerUrl={routerUrl}
+          luciPaths={snapshot.luciPaths}
+        />
       )}
 
       {/* LTE / Cellular Modem Card */}

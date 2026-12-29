@@ -284,12 +284,70 @@ export interface CellularInfo {
   updatedAt: string
 }
 
+export interface Mwan3TrackTarget {
+  ip: string
+  status: 'up' | 'down' | 'skipped' | 'unknown' | string
+  latencyMs: number
+  packetLoss: number
+}
+
+export interface Mwan3InterfaceStatus {
+  id: string
+  name: string
+  label: string
+  transport: string
+  device: string
+  protocol: string
+  family: string
+  metric: number
+  weight: number
+  tier: number
+  status: 'online' | 'offline' | 'disabled' | 'connecting' | 'disconnecting' | 'unknown' | string
+  tracking: string
+  enabled: boolean
+  running: boolean
+  up: boolean
+  active: boolean
+  trafficPercent: number
+  ipv4: string
+  gateway: string
+  rxMbps: number
+  txMbps: number
+  uptimeSeconds: number
+  onlineSeconds: number
+  offlineSeconds: number
+  score: number
+  lost: number
+  trackTargets: Mwan3TrackTarget[]
+}
+
+export interface Mwan3PolicyMember {
+  interface: string
+  percent: number
+}
+
+export interface Mwan3PolicyEntry {
+  name: string
+  members: Mwan3PolicyMember[]
+}
+
+export interface Mwan3Info {
+  present: boolean
+  activePolicy: string
+  activeInterface: string
+  onlineCount: number
+  totalCount: number
+  interfaces: Mwan3InterfaceStatus[]
+  policies: Mwan3PolicyEntry[]
+}
+
 export interface DashboardSnapshot {
   source: 'live' | 'fallback'
   fetchedAt: string
   isp: IspInfo
   ispHealth?: IspHealthInfo
   cellular?: CellularInfo
+  mwan3?: Mwan3Info
   system: RouterSystemInfo
   memory: MemoryInfo
   storage: StorageMount[]

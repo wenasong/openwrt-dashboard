@@ -52,6 +52,7 @@ import { DualThroughputChart, Sparkline } from './Charts'
 import { ServerCard } from './ServerCard'
 import { CameraCard } from './CameraCard'
 import { CellularCard } from './CellularCard'
+import { Mwan3Card } from './Mwan3Card'
 import { useSortableGrid } from '../hooks/useSortableGrid'
 import { formatCpuArch, getLinkTarget, resolveRouterLink } from '../services/routerLinks'
 
@@ -842,6 +843,15 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* MULTI-WAN (MWAN3) FAILOVER STATUS */}
+      {snapshot.mwan3?.present && (
+        <Mwan3Card
+          mwan3={snapshot.mwan3}
+          routerUrl={routerUrl}
+          luciPaths={snapshot.luciPaths}
+        />
+      )}
 
       {/* QMANAGER-STYLE LTE / CELLULAR MODEM TELEMETRY */}
       {snapshot.cellular?.present && (

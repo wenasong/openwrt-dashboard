@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.1.0] - 2026-12-29
 
 ### Added
+- Live Multi-WAN (`mwan3`) failover status panel (`Mwan3Card.tsx` on Overview & Network views) backed by zero-fork `ubus` (`mwan3 status`) + `/etc/config/mwan3` collection in `dashboard-api` (`mwan3` payload with tier/metric-sorted uplinks, transport labels, active policy/interface share, live RX/TX, online/offline durations, score/lost counts, and track target IP health).
 - QManager-style LTE / 4G-5G cellular modem telemetry (`CellularCard.tsx` on Overview & Network views) backed by 10s-cached ModemManager/`mmcli` collection in `dashboard-api` (`cellular` payload with model/firmware/IMEI, SIM/ICCID/operator, 5-bar signal strength, RSRP/RSRQ/SINR/RSSI RF tiles, Multi-WAN failover role, live traffic, `action=reconnect_lte`, and `luciPaths.modem` detection).
 - Modern OpenWrt 24.10 / SNAPSHOT (`x86/64`, e.g., VeloCloud Edge 510-LTE) support on standard HTTP port `80`.
 - Native `ubus` (`session.login`) authentication in `openwrt/www/cgi-bin/dashboard-api` with `nixio.crypt` fallback for legacy OpenWrt `15.05.1`.
