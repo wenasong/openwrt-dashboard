@@ -1968,9 +1968,9 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                             <div className="mt-0.5 flex items-center gap-1.5">
                               <span
                                 className={`inline-block rounded px-1.5 py-[1px] text-[9.5px] font-bold uppercase ${
-                                  isWan
-                                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                                    : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                  isEnabled && port.connected
+                                    ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                                    : 'bg-slate-200/70 text-slate-500 dark:bg-white/[0.08] dark:text-slate-400'
                                 }`}
                               >
                                 {port.role}

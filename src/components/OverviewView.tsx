@@ -515,9 +515,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
 
             <div className="mt-3 grid grid-cols-4 gap-2">
-              {switchPorts.map((port) => {
-                const isWan = port.role.toUpperCase() === 'WAN'
-                return (
+              {switchPorts.map((port) => (
                   <div
                     key={port.id}
                     title={`${port.label} (${port.role}) · ${
@@ -541,12 +539,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     </div>
                     <span
                       className={`mt-0.5 text-[9px] font-bold uppercase tracking-wider ${
-                        isWan
+                        port.connected
                           ? 'text-sky-600 dark:text-sky-400'
-                          : 'text-slate-400 dark:text-slate-500'
+                          : 'text-slate-500 dark:text-slate-400'
                       }`}
                     >
-                      {isWan ? 'WAN' : port.role}
+                      {port.role}
                     </span>
                     <span
                       className={`font-mono-tabular mt-1 rounded-md px-1.5 py-0.5 text-[9.5px] font-semibold ${
@@ -560,8 +558,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       {formatPortSpeed(port)}
                     </span>
                   </div>
-                )
-              })}
+              ))}
             </div>
           </section>
         </div>
