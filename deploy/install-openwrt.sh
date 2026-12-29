@@ -25,8 +25,9 @@ ssh "${SSH_OPTS[@]}" "$TARGET" '
     fi
   fi
   [ -x /etc/init.d/dashboard-gpsd ] && /etc/init.d/dashboard-gpsd stop 2>/dev/null || true
+  [ -x /etc/init.d/dashboard-discover ] && /etc/init.d/dashboard-discover stop 2>/dev/null || true
   rm -rf /www/dashboard/assets
-  rm -f /www/cgi-bin/dashboard-api /usr/sbin/dashboard-telemetry /usr/sbin/dashboard-probe /usr/sbin/dashboard-gpsd /www/dashboard/agent/node-agent-x86_64
+  rm -f /www/cgi-bin/dashboard-api /usr/sbin/dashboard-telemetry /usr/sbin/dashboard-probe /usr/sbin/dashboard-gpsd /usr/sbin/dashboard-discover /www/dashboard/agent/node-agent-x86_64
   mkdir -p /www/dashboard/agent /www/cgi-bin /etc/dashboard /usr/sbin /usr/share/luci/menu.d /www/luci-static/resources/view/status
 '
 
@@ -88,6 +89,13 @@ if [ "$SKIP_FTLC" != "1" ] && [ "$TARGET_ARCH" = "x86_64" ]; then
   if [ -f openwrt/etc/init.d/dashboard-gpsd ]; then
     scp "${SCP_OPTS[@]}" openwrt/etc/init.d/dashboard-gpsd "${TARGET}:/etc/init.d/dashboard-gpsd"
   fi
+  if [ -f openwrt/native/bin/dashboard-discover ]; then
+    echo "    Uploading FTLC x86_64 native LAN discovery daemon: dashboard-discover..."
+    scp "${SCP_OPTS[@]}" openwrt/native/bin/dashboard-discover "${TARGET}:/usr/sbin/dashboard-discover"
+  fi
+  if [ -f openwrt/etc/init.d/dashboard-discover ]; then
+    scp "${SCP_OPTS[@]}" openwrt/etc/init.d/dashboard-discover "${TARGET}:/etc/init.d/dashboard-discover"
+  fi
 fi
 if [ "$SKIP_FTLC" != "1" ] && [ -f openwrt/native/bin/node-agent ]; then
   echo "    Uploading FTLC x86_64 mini-server agent: node-agent-x86_64..."
@@ -124,7 +132,7 @@ EOF
   for p in /www/index.html /www/dashboard /www/cgi-bin/dashboard-api /usr/sbin/dashboard-alert-monitor /usr/sbin/dashboard-client-control /usr/sbin/dashboard-schedule-runner /usr/sbin/dashboard-speedtest /usr/sbin/dashboard-updater /etc/firewall.dashboard-clients /etc/init.d/dashboard-client-control /etc/init.d/dashboard-schedules /etc/dashboard /usr/share/luci/menu.d/luci-app-dashboard.json /www/luci-static/resources/view/status/dashboard.js; do
     grep -qxF "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
   done
-  for b in /usr/sbin/dashboard-api-lua /usr/sbin/dashboard-telemetry /usr/sbin/dashboard-probe /usr/sbin/dashboard-gpsd /etc/init.d/dashboard-gpsd; do
+  for b in /usr/sbin/dashboard-api-lua /usr/sbin/dashboard-telemetry /usr/sbin/dashboard-probe /usr/sbin/dashboard-gpsd /etc/init.d/dashboard-gpsd /usr/sbin/dashboard-discover /etc/init.d/dashboard-discover; do
     if [ -f "$b" ]; then
       chmod +x "$b"
       chown root:root "$b"
@@ -143,6 +151,10 @@ EOF
   if [ -x /etc/init.d/dashboard-gpsd ]; then
     /etc/init.d/dashboard-gpsd enable 2>/dev/null || true
     /etc/init.d/dashboard-gpsd restart 2>/dev/null || true
+  fi
+  if [ -x /etc/init.d/dashboard-discover ]; then
+    /etc/init.d/dashboard-discover enable 2>/dev/null || true
+    /etc/init.d/dashboard-discover restart 2>/dev/null || true
   fi
   rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/ /tmp/dashboard-overview*.json
   /etc/init.d/rpcd restart

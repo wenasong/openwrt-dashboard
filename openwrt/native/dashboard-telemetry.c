@@ -1136,9 +1136,16 @@ static uint64_t delta_to_mbps100(uint64_t delta_bytes, uint64_t dt) {
     return ((delta_bytes / 1000ULL) * 800ULL + (d2 / 2ULL)) / d2;
 }
 
-static void emit_net_rates_json(Buf *b) {
+typedef struct {
+    uint64_t rx_bps;
+    uint64_t tx_bps;
+    char     name[48];
+} NetRateBps;
+
+static void emit_net_rates_json(Buf *b, NetRateBps *out_bps, int *out_cnt, int max_out) {
     NetDevStat curr[128];
     int ccnt = 0;
+    if (out_cnt) *out_cnt = 0;
 
     char *raw = read_file_alloc("/proc/net/dev", 65536, NULL);
     if (raw) {
@@ -1290,6 +1297,15 @@ static void emit_net_rates_json(Buf *b) {
         }
         uint64_t rx_delta = (pr && curr[i].rx >= pr->rx) ? (curr[i].rx - pr->rx) : 0;
         uint64_t tx_delta = (pr && curr[i].tx >= pr->tx) ? (curr[i].tx - pr->tx) : 0;
+        uint64_t rx_bps = (dt > 0) ? (rx_delta / dt) : 0;
+        uint64_t tx_bps = (dt > 0) ? (tx_delta / dt) : 0;
+
+        if (out_bps && out_cnt && *out_cnt < max_out) {
+            out_bps[*out_cnt].rx_bps = rx_bps;
+            out_bps[*out_cnt].tx_bps = tx_bps;
+            snprintf(out_bps[*out_cnt].name, sizeof(out_bps[*out_cnt].name), "%s", curr[i].name);
+            (*out_cnt)++;
+        }
 
         if (i > 0) buf_putc(b, ',');
         buf_put_json_str(b, curr[i].name);
@@ -1297,6 +1313,10 @@ static void emit_net_rates_json(Buf *b) {
         buf_put_fixed(b, delta_to_mbps100(rx_delta, dt), 100);
         buf_puts(b, ",\"txMbps\":");
         buf_put_fixed(b, delta_to_mbps100(tx_delta, dt), 100);
+        buf_puts(b, ",\"rxBps\":");
+        buf_put_u64(b, rx_bps);
+        buf_puts(b, ",\"txBps\":");
+        buf_put_u64(b, tx_bps);
         buf_puts(b, ",\"rxTotalGb\":");
         buf_put_fixed(b, bytes_to_gb100(curr[i].rx), 100);
         buf_puts(b, ",\"txTotalGb\":");
@@ -1313,13 +1333,17 @@ static void emit_net_rates_json(Buf *b) {
 /* ---------------- 7. Switch Ports ---------------- */
 
 typedef struct {
+    uint64_t rx_bps;
+    uint64_t tx_bps;
     int id;
-    char label[24];
-    char role[24];
+    int speed_mbps;
     bool connected;
     bool enabled;
-    int speed_mbps;
+    char device[24];
+    char label[24];
+    char role[24];
     char duplex[12]; /* "" if omitted */
+    char _pad[2];
 } SwitchPort;
 
 static int cmp_port_id(const void *a, const void *b) {
@@ -1371,11 +1395,25 @@ static void extract_uci_token(const char *s, char *out, size_t out_sz) {
     out[i] = '\0';
 }
 
-static void emit_switch_ports_json(Buf *b) {
+static void lookup_dev_bps(const NetRateBps *rates, int rcnt, const char *dev, uint64_t *rx_out, uint64_t *tx_out) {
+    *rx_out = 0;
+    *tx_out = 0;
+    if (!rates || !dev || !dev[0]) return;
+    for (int i = 0; i < rcnt; i++) {
+        if (strcmp(rates[i].name, dev) == 0) {
+            *rx_out = rates[i].rx_bps;
+            *tx_out = rates[i].tx_bps;
+            return;
+        }
+    }
+}
+
+static void emit_switch_ports_json(Buf *b, const NetRateBps *rates, int rcnt) {
     bool disabled[64];
     load_disabled_ports(disabled);
 
     SwitchPort ports[32];
+    memset(ports, 0, sizeof(ports));
     int pcnt = 0;
 
     /* 1. Try /tmp/portstatus */
@@ -1500,11 +1538,13 @@ static void emit_switch_ports_json(Buf *b) {
             }
 
             ports[pcnt].id = pid;
+            snprintf(ports[pcnt].device, sizeof(ports[pcnt].device), "%s", ifn);
             snprintf(ports[pcnt].label, sizeof(ports[pcnt].label), "GE%d", pid);
             snprintf(ports[pcnt].role, sizeof(ports[pcnt].role), "%s", role);
             ports[pcnt].connected = conn;
             ports[pcnt].enabled = en;
             ports[pcnt].speed_mbps = spd;
+            lookup_dev_bps(rates, rcnt, ifn, &ports[pcnt].rx_bps, &ports[pcnt].tx_bps);
             if (conn && (strcmp(dtrim, "full") == 0 || strcmp(dtrim, "half") == 0)) {
                 snprintf(ports[pcnt].duplex, sizeof(ports[pcnt].duplex), "%s", dtrim);
             } else {
@@ -1519,6 +1559,10 @@ static void emit_switch_ports_json(Buf *b) {
         if (i > 0) buf_putc(b, ',');
         buf_puts(b, "{\"id\":");
         buf_put_i64(b, ports[i].id);
+        if (ports[i].device[0]) {
+            buf_puts(b, ",\"device\":");
+            buf_put_json_str(b, ports[i].device);
+        }
         buf_puts(b, ",\"label\":");
         buf_put_json_str(b, ports[i].label);
         buf_puts(b, ",\"role\":");
@@ -1529,6 +1573,10 @@ static void emit_switch_ports_json(Buf *b) {
         buf_puts(b, ports[i].enabled ? "true" : "false");
         buf_puts(b, ",\"speedMbps\":");
         buf_put_i64(b, ports[i].speed_mbps);
+        buf_puts(b, ",\"rxBps\":");
+        buf_put_u64(b, ports[i].rx_bps);
+        buf_puts(b, ",\"txBps\":");
+        buf_put_u64(b, ports[i].tx_bps);
         if (ports[i].duplex[0]) {
             buf_puts(b, ",\"duplex\":");
             buf_put_json_str(b, ports[i].duplex);
@@ -2467,6 +2515,61 @@ static void emit_wan_sources_json(Buf *b) {
     buf_puts(b, "{}");
 }
 
+static void emit_local_macs_json(Buf *b) {
+    buf_putc(b, '[');
+    DIR *d = opendir("/sys/class/net");
+    if (d) {
+        char seen[32][18];
+        int emitted = 0;
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL && emitted < 32) {
+            if (de->d_name[0] == '.') continue;
+            char path[128], raw[64];
+            snprintf(path, sizeof(path), "/sys/class/net/%s/address", de->d_name);
+            if (read_file_buf(path, raw, sizeof(raw)) <= 0) continue;
+            char mac[18];
+            if (!normalize_mac_colon(raw, mac)) continue;
+            if (strcmp(mac, "00:00:00:00:00:00") == 0) continue;
+            bool dup = false;
+            for (int i = 0; i < emitted; i++) {
+                if (strcmp(seen[i], mac) == 0) { dup = true; break; }
+            }
+            if (dup) continue;
+            snprintf(seen[emitted], 18, "%s", mac);
+            if (emitted > 0) buf_putc(b, ',');
+            buf_put_json_str(b, mac);
+            emitted++;
+        }
+        closedir(d);
+    }
+    buf_putc(b, ']');
+}
+
+static void emit_neighbors_json(Buf *b) {
+    char *raw = read_file_alloc("/tmp/dashboard-neighbors.json", 131072, NULL);
+    if (raw) {
+        const char *p = strstr(raw, "\"neighbors\"");
+        if (p) {
+            p = strchr(p + 11, ':');
+            if (p) {
+                p = json_skip_ws(p + 1);
+                if (*p == '[') {
+                    const char *start = p;
+                    const char *end = p;
+                    json_skip_value(&end);
+                    if (end > start + 1 && end[-1] == ']') {
+                        buf_putn(b, start, (size_t)(end - start));
+                        free(raw);
+                        return;
+                    }
+                }
+            }
+        }
+        free(raw);
+    }
+    buf_puts(b, "[]");
+}
+
 /* ---------------- Main ---------------- */
 
 int main(void) {
@@ -2509,11 +2612,13 @@ int main(void) {
     buf_puts(&out, ",\"storage\":");
     emit_storage_json(&out);
 
+    NetRateBps net_bps[128];
+    int net_bps_cnt = 0;
     buf_puts(&out, ",\"netRates\":");
-    emit_net_rates_json(&out);
+    emit_net_rates_json(&out, net_bps, &net_bps_cnt, 128);
 
     buf_puts(&out, ",\"switchPorts\":");
-    emit_switch_ports_json(&out);
+    emit_switch_ports_json(&out, net_bps, net_bps_cnt);
 
     buf_puts(&out, ",\"conntrack\":");
     emit_conntrack_json(&out);
@@ -2540,6 +2645,12 @@ int main(void) {
 
     buf_puts(&out, ",\"wanSources\":");
     emit_wan_sources_json(&out);
+
+    buf_puts(&out, ",\"localMacs\":");
+    emit_local_macs_json(&out);
+
+    buf_puts(&out, ",\"neighbors\":");
+    emit_neighbors_json(&out);
 
     buf_puts(&out, "}\n");
 

@@ -51,9 +51,20 @@ import {
   type TopologyFilter,
   type TopologyOrientation,
 } from '../utils/topologyLayout'
-import { formatMb, formatMbps, formatShortUptime, formatUptime, getUplinkSharePct } from '../utils/format'
+import {
+  formatEdgeRate,
+  formatMb,
+  formatMbps,
+  formatShortUptime,
+  formatUptime,
+  getUplinkSharePct,
+} from '../utils/format'
 import { getLinkTarget, resolveRouterLink } from '../services/routerLinks'
-import { getClientDisplayName, resolveClientIcon } from '../utils/deviceIcons'
+import {
+  getClientDisplayName,
+  getDiscoveryProtoBadgeClass,
+  resolveClientIcon,
+} from '../utils/deviceIcons'
 
 interface TopologyViewProps {
   snapshot: DashboardSnapshot
@@ -647,16 +658,25 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
       selectedNodeId !== null &&
       (edge.sourceId === selectedNodeId || edge.targetId === selectedNodeId)
     const isDimmed = selectedNodeId !== null && !isHighlighted
+    const isHighTraffic = (edge.trafficBps ?? 0) > 2048
     const strokeWidth =
       isHighlighted
-        ? 3
+        ? 3.1
         : edge.tone === 'active'
-          ? 2.6
+          ? isHighTraffic
+            ? 3.0
+            : 2.5
           : edge.tone === 'gigabit' || edge.tone === 'standby'
-            ? 2.1
+            ? isHighTraffic
+              ? 2.5
+              : 2.0
             : 1.75
     const isDashedOffline = edge.tone === 'offline'
     const isDashedStandby = Boolean(edge.dashed) && !isDashedOffline
+    const hasTwoLines = Boolean(edge.label && edge.rateLabel)
+    const maxLineChars = Math.max(edge.label?.length ?? 0, edge.rateLabel?.length ?? 0)
+    const pillWidth = Math.max(66, Math.round(maxLineChars * 6.45 + 18))
+    const pillHeight = hasTwoLines ? 30 : 20
 
     return (
       <g key={edge.id} style={{ opacity: isDimmed ? 0.25 : 1, transition: 'opacity 180ms ease' }}>
@@ -666,7 +686,17 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
           fill="none"
           stroke={color}
           strokeWidth={strokeWidth}
-          strokeOpacity={isDashedOffline ? 0.4 : isDashedStandby ? 0.72 : edge.tone === 'active' ? 0.55 : 0.42}
+          strokeOpacity={
+            isDashedOffline
+              ? 0.4
+              : isDashedStandby
+                ? 0.72
+                : isHighTraffic
+                  ? 0.68
+                  : edge.tone === 'active'
+                    ? 0.52
+                    : 0.42
+          }
           strokeDasharray={isDashedOffline ? '5 5' : isDashedStandby ? '6 4' : undefined}
           strokeLinecap="round"
         />
@@ -676,31 +706,58 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
             d={edge.path}
             fill="none"
             stroke={color}
-            strokeWidth={strokeWidth + 0.35}
-            strokeOpacity={0.95}
+            strokeWidth={strokeWidth + (isHighTraffic ? 0.55 : 0.35)}
+            strokeOpacity={isHighTraffic ? 1 : 0.92}
             strokeLinecap="round"
             className={edge.animated ? 'topology-edge-flow' : 'topology-edge-flow-slow'}
           />
         )}
-        {/* Edge label pill */}
+        {/* Edge label pill (1-line or 2-line with live TX/RX speed) */}
         {edge.label && (
           <g transform={`translate(${edge.labelX}, ${edge.labelY})`}>
             <rect
-              x={-Math.max(30, edge.label.length * 3.55 + 10)}
-              y={-10}
-              width={Math.max(60, edge.label.length * 7.1 + 20)}
-              height={20}
+              x={-pillWidth / 2}
+              y={-pillHeight / 2}
+              width={pillWidth}
+              height={pillHeight}
               rx={7}
-              className="fill-white/90 stroke-slate-200/90 dark:fill-slate-900/92 dark:stroke-white/15"
+              className="fill-white/92 stroke-slate-200/90 dark:fill-slate-900/94 dark:stroke-white/15"
               strokeWidth={1}
             />
-            <text
-              textAnchor="middle"
-              dominantBaseline="central"
-              className="font-mono-tabular fill-slate-700 text-[10px] font-semibold dark:fill-slate-200"
-            >
-              {edge.label}
-            </text>
+            {hasTwoLines ? (
+              <>
+                <text
+                  y={-5.5}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  className="font-mono-tabular fill-slate-700 text-[9.5px] font-semibold dark:fill-slate-100"
+                >
+                  {edge.label}
+                </text>
+                <text
+                  y={6.5}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  className={`font-mono-tabular text-[9px] font-medium ${
+                    edge.tone === 'active'
+                      ? 'fill-emerald-600 dark:fill-emerald-400'
+                      : edge.tone === 'wifi'
+                        ? 'fill-violet-600 dark:fill-violet-300'
+                        : 'fill-sky-600 dark:fill-sky-300'
+                  }`}
+                >
+                  {edge.rateLabel}
+                </text>
+              </>
+            ) : (
+              <text
+                textAnchor="middle"
+                dominantBaseline="central"
+                className="font-mono-tabular fill-slate-700 text-[10px] font-semibold dark:fill-slate-200"
+              >
+                {edge.label}
+              </text>
+            )}
           </g>
         )}
       </g>
@@ -906,6 +963,13 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
               {node.kind !== 'wan-uplink' && node.kind !== 'internet' && node.secondaryBadge && (
                 <span className="font-mono-tabular shrink-0 whitespace-nowrap rounded-md bg-indigo-500/14 px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-indigo-700 dark:text-indigo-300">
                   {node.secondaryBadge}
+                </span>
+              )}
+              {(node.kind === 'switch' || node.kind === 'client') && node.discoveryProto && (
+                <span
+                  className={`font-mono-tabular shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[9px] font-semibold leading-none ${getDiscoveryProtoBadgeClass(node.discoveryProto)}`}
+                >
+                  {node.discoveryProto}
                 </span>
               )}
               {node.untrusted && (
@@ -1392,20 +1456,77 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
 
     if (node.kind === 'switch') {
       const children = node.switchChildren ?? []
+      const nb = node.neighbor
+      const portRate =
+        node.port && (node.port.rxBps !== undefined || node.port.txBps !== undefined)
+          ? formatEdgeRate(node.port.rxBps, node.port.txBps)
+          : undefined
       return (
         <div className="space-y-3">
-          <div className="glass-inset rounded-xl p-2.5 text-xs">
-            <div className="font-medium text-slate-700 dark:text-slate-200">
-              Auto-Inferred Unmanaged L2 Switch
+          {nb ? (
+            <div className="glass-inset space-y-1.5 rounded-xl p-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  L2 Discovered Switch / Device
+                </span>
+                <span
+                  className={`font-mono-tabular rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${getDiscoveryProtoBadgeClass(nb.proto)}`}
+                >
+                  {nb.proto}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 font-mono-tabular text-[11px]">
+                {nb.model && (
+                  <div className="text-slate-600 dark:text-slate-300">
+                    Model: <strong className="text-slate-900 dark:text-white">{nb.model}</strong>
+                  </div>
+                )}
+                {nb.vendor && (
+                  <div className="text-slate-600 dark:text-slate-300">
+                    Vendor: <strong className="text-slate-900 dark:text-white">{nb.vendor}</strong>
+                  </div>
+                )}
+                {nb.remotePort && (
+                  <div className="text-slate-600 dark:text-slate-300">
+                    Remote Port: <strong className="text-slate-900 dark:text-white">{nb.remotePort}</strong>
+                  </div>
+                )}
+                {nb.ip && (
+                  <div className="text-slate-600 dark:text-slate-300">
+                    Mgmt IP: <strong className="text-slate-900 dark:text-white">{nb.ip}</strong>
+                  </div>
+                )}
+              </div>
+              {nb.systemDesc && (
+                <p className="text-[10.5px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  {nb.systemDesc}
+                </p>
+              )}
             </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-              Multiple wired MAC addresses were learned on{' '}
-              <strong className="font-mono-tabular text-slate-800 dark:text-slate-200">
-                {node.port?.label || 'this port'}
-              </strong>{' '}
-              via the kernel bridge FDB.
-            </p>
-          </div>
+          ) : (
+            <div className="glass-inset rounded-xl p-2.5 text-xs">
+              <div className="font-medium text-slate-700 dark:text-slate-200">
+                Auto-Inferred Unmanaged L2 Switch
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                Multiple wired MAC addresses were learned on{' '}
+                <strong className="font-mono-tabular text-slate-800 dark:text-slate-200">
+                  {node.port?.label || 'this port'}
+                </strong>{' '}
+                via the kernel bridge FDB.
+              </p>
+            </div>
+          )}
+          {portRate && (
+            <div className="glass-inset flex items-center justify-between rounded-xl px-2.5 py-2 text-xs">
+              <span className="text-slate-500 dark:text-slate-400">
+                Live Uplink Rate ({node.port?.label})
+              </span>
+              <span className="font-mono-tabular font-semibold text-sky-600 dark:text-sky-400">
+                {portRate}
+              </span>
+            </div>
+          )}
           <div className="space-y-1.5">
             <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Connected Hosts ({children.length})
@@ -1709,6 +1830,57 @@ export const TopologyView: React.FC<TopologyViewProps> = ({
               </div>
             </div>
           </div>
+
+          {(c.discoveryProto || c.vendor || c.deviceModel || c.remotePort) && (
+            <div className="glass-inset grid grid-cols-2 gap-2 rounded-xl p-2.5 text-xs">
+              {c.discoveryProto && (
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Discovery
+                  </div>
+                  <div className="mt-0.5">
+                    <span
+                      className={`font-mono-tabular inline-flex rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${getDiscoveryProtoBadgeClass(c.discoveryProto)}`}
+                    >
+                      {c.discoveryProto.toUpperCase() === 'MDNS'
+                        ? 'mDNS'
+                        : c.discoveryProto.toUpperCase()}
+                    </span>
+                  </div>
+                </div>
+              )}
+              {c.vendor && (
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Vendor
+                  </div>
+                  <div className="mt-0.5 truncate font-semibold text-slate-800 dark:text-slate-200">
+                    {c.vendor}
+                  </div>
+                </div>
+              )}
+              {c.deviceModel && (
+                <div className="col-span-2">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Device Model
+                  </div>
+                  <div className="mt-0.5 truncate font-semibold text-slate-800 dark:text-slate-200">
+                    {c.deviceModel}
+                  </div>
+                </div>
+              )}
+              {c.remotePort && (
+                <div className="col-span-2">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Remote Port
+                  </div>
+                  <div className="font-mono-tabular mt-0.5 truncate font-semibold text-violet-600 dark:text-violet-300">
+                    {c.remotePort}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-wrap gap-1.5">
             <span

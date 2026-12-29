@@ -60,6 +60,7 @@ local CFG = {
 	NTP_STATE_FILE = "/tmp/dashboard-ntp.json",
 	WAN_SOURCES_FILE = "/tmp/dashboard-wan-sources.json",
 	WAN_SOURCES_TTL = 90,
+	NEIGHBORS_FILE = "/tmp/dashboard-neighbors.json",
 }
 
 local function init_rng()
@@ -191,7 +192,7 @@ local function run_cmd(cmd)
 	return trim(out)
 end
 
-local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "restored", "trackTargets", "policies", "members", "days", "bands", "cpuFeatures", "sources" }
+local ARRAY_KEYS = { "storage", "interfaces", "bridgeMembers", "switchPorts", "clients", "neighbors", "staticLeases", "blacklist", "processes", "logs", "servers", "cameras", "services", "tags", "thermalZones", "targets", "history", "wanEvents", "restored", "trackTargets", "policies", "members", "days", "bands", "cpuFeatures", "sources" }
 
 local SCHED = {}
 
@@ -1158,6 +1159,8 @@ local function read_net_rates()
 		rates[dev] = {
 			rxMbps = tonumber(string.format("%.2f", (rx_bps * 8.0) / 1000000.0)),
 			txMbps = tonumber(string.format("%.2f", (tx_bps * 8.0) / 1000000.0)),
+			rxBps = math.floor(rx_bps + 0.5),
+			txBps = math.floor(tx_bps + 0.5),
 			rxTotalGb = tonumber(string.format("%.2f", val.rx / 1073741824.0)),
 			txTotalGb = tonumber(string.format("%.2f", val.tx / 1073741824.0)),
 			rxPackets = val.rxPkts or 0,
@@ -1845,11 +1848,63 @@ local function is_valid_unicast_lan_ip(ip)
 	return true
 end
 
+local function read_local_mac_set(native)
+	local set = {}
+	if type(native) == "table" and type(native.localMacs) == "table" then
+		for _, m in ipairs(native.localMacs) do
+			if type(m) == "string" and m ~= "" then
+				set[normalize_mac_key(m)] = true
+			end
+		end
+		return set
+	end
+	if ok_nixio and nixio_fs and nixio_fs.dir then
+		local iter = nixio_fs.dir("/sys/class/net")
+		if iter then
+			for dev in iter do
+				if dev and dev ~= "." and dev ~= ".." then
+					local raw = trim(read_file("/sys/class/net/" .. dev .. "/address") or "")
+					if DHCP.is_valid_mac(raw) and raw ~= "00:00:00:00:00:00" then
+						set[normalize_mac_key(raw)] = true
+					end
+				end
+			end
+		end
+	end
+	return set
+end
+
+local function read_discovered_list(native)
+	if type(native) == "table" and type(native.neighbors) == "table" then
+		return native.neighbors
+	end
+	local raw = read_json(CFG.NEIGHBORS_FILE)
+	if type(raw) == "table" and type(raw.neighbors) == "table" then
+		return raw.neighbors
+	end
+	return {}
+end
+
+local function dev_to_port_info(dev)
+	if type(dev) ~= "string" or dev == "" then return nil, nil end
+	local eth_n = dev:match("^eth(%d+)$")
+	if eth_n then
+		local pid = tonumber(eth_n) + 1
+		return pid, "GE" .. tostring(pid)
+	end
+	local lan_n = dev:match("^lan(%d+)$")
+	if lan_n then
+		return tonumber(lan_n), dev
+	end
+	return nil, dev
+end
+
 local function read_clients(static_by_mac, native, wifi_status, force)
 	if not static_by_mac then
 		_, static_by_mac = DHCP.read_hosts()
 	end
 	local hosts_by_ip = read_hosts_map(native)
+	local local_macs = read_local_mac_set(native)
 	local by_mac = {}
 	local order = {}
 	local now = os.time()
@@ -1858,25 +1913,29 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 		for _, lease in ipairs(native.dhcpLeases) do
 			if type(lease) == "table" and lease.ip and lease.mac then
 				local key = normalize_mac_key(lease.mac)
-				local exp = tonumber(lease.expires) or 0
-				local rem = exp > now and (exp - now) or 0
-				local lease_str = (exp == 0)
-					and "Static Lease"
-					or string.format("%dh %dm", math.floor(rem / 3600), math.floor((rem % 3600) / 60))
-				local host = tostring(lease.hostname or "")
-				by_mac[key] = {
-					hostname = (host == "*" or host == "") and tostring(lease.ip) or host,
-					ip = tostring(lease.ip),
-					mac = format_mac_colon(lease.mac),
-					interface = "br-lan",
-					leaseExpires = lease_str,
-					expires = lease_str,
-					isStatic = false,
-					leaseType = "dhcp",
-					online = true,
-					active = true,
-				}
-				order[#order + 1] = key
+				if not local_macs[key] then
+					local exp = tonumber(lease.expires) or 0
+					local rem = exp > now and (exp - now) or 0
+					local lease_str = (exp == 0)
+						and "Static Lease"
+						or string.format("%dh %dm", math.floor(rem / 3600), math.floor((rem % 3600) / 60))
+					local host = tostring(lease.hostname or "")
+					local has_dhcp_host = (host ~= "*" and host ~= "" and host ~= tostring(lease.ip))
+					by_mac[key] = {
+						hostname = has_dhcp_host and host or tostring(lease.ip),
+						ip = tostring(lease.ip),
+						mac = format_mac_colon(lease.mac),
+						interface = "br-lan",
+						leaseExpires = lease_str,
+						expires = lease_str,
+						isStatic = false,
+						leaseType = "dhcp",
+						discoveryProto = has_dhcp_host and "DHCP" or nil,
+						online = true,
+						active = true,
+					}
+					order[#order + 1] = key
+				end
 			end
 		end
 	else
@@ -1885,24 +1944,28 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 			local exp_s, mac, ip, host = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
 			if ip and mac then
 				local key = normalize_mac_key(mac)
-				local exp = tonumber(exp_s) or 0
-				local rem = exp > now and (exp - now) or 0
-				local lease_str = (exp == 0)
-					and "Static Lease"
-					or string.format("%dh %dm", math.floor(rem / 3600), math.floor((rem % 3600) / 60))
-				by_mac[key] = {
-					hostname = (host == "*" or not host) and ip or host,
-					ip = ip,
-					mac = format_mac_colon(mac),
-					interface = "br-lan",
-					leaseExpires = lease_str,
-					expires = lease_str,
-					isStatic = false,
-					leaseType = "dhcp",
-					online = true,
-					active = true,
-				}
-				order[#order + 1] = key
+				if not local_macs[key] then
+					local exp = tonumber(exp_s) or 0
+					local rem = exp > now and (exp - now) or 0
+					local lease_str = (exp == 0)
+						and "Static Lease"
+						or string.format("%dh %dm", math.floor(rem / 3600), math.floor((rem % 3600) / 60))
+					local has_dhcp_host = (host ~= "*" and host ~= nil and host ~= "" and host ~= ip)
+					by_mac[key] = {
+						hostname = has_dhcp_host and host or ip,
+						ip = ip,
+						mac = format_mac_colon(mac),
+						interface = "br-lan",
+						leaseExpires = lease_str,
+						expires = lease_str,
+						isStatic = false,
+						leaseType = "dhcp",
+						discoveryProto = has_dhcp_host and "DHCP" or nil,
+						online = true,
+						active = true,
+					}
+					order[#order + 1] = key
+				end
 			end
 		end
 	end
@@ -1980,24 +2043,26 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 					local mac_fmt = format_mac_colon(a.mac)
 					if mac_fmt ~= "00:00:00:00:00:00" and tostring(a.flags or "0x2") ~= "0x0" then
 						local key = normalize_mac_key(mac_fmt)
-						neigh_active[key] = true
-						if not by_mac[key] then
-							local sl_match = static_by_mac[key]
-							local resolved_host = (sl_match and sl_match.name and sl_match.name ~= "" and sl_match.name)
-								or hosts_by_ip[tostring(a.ip)] or ""
-							by_mac[key] = {
-								hostname = resolved_host,
-								ip = tostring(a.ip),
-								mac = mac_fmt,
-								interface = tostring(a.device),
-								leaseExpires = "Static",
-								expires = "Static",
-								isStatic = true,
-								leaseType = "static",
-								online = true,
-								active = true,
-							}
-							order[#order + 1] = key
+						if not local_macs[key] then
+							neigh_active[key] = true
+							if not by_mac[key] then
+								local sl_match = static_by_mac[key]
+								local resolved_host = (sl_match and sl_match.name and sl_match.name ~= "" and sl_match.name)
+									or hosts_by_ip[tostring(a.ip)] or ""
+								by_mac[key] = {
+									hostname = resolved_host,
+									ip = tostring(a.ip),
+									mac = mac_fmt,
+									interface = tostring(a.device),
+									leaseExpires = "Static",
+									expires = "Static",
+									isStatic = true,
+									leaseType = "static",
+									online = true,
+									active = true,
+								}
+								order[#order + 1] = key
+							end
 						end
 					end
 				end
@@ -2010,25 +2075,27 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 					local mac_fmt = format_mac_colon(nmac)
 					if mac_fmt ~= "00:00:00:00:00:00" then
 						local key = normalize_mac_key(mac_fmt)
-						local is_up = (nstate == "REACHABLE" or nstate == "DELAY" or nstate == "PROBE" or nstate == "STALE" or nstate == "PERMANENT")
-						neigh_active[key] = is_up
-						if not by_mac[key] and is_up then
-							local sl_match = static_by_mac[key]
-							local resolved_host = (sl_match and sl_match.name and sl_match.name ~= "" and sl_match.name)
-								or hosts_by_ip[nip] or ""
-							by_mac[key] = {
-								hostname = resolved_host,
-								ip = nip,
-								mac = mac_fmt,
-								interface = ndev,
-								leaseExpires = "Static",
-								expires = "Static",
-								isStatic = true,
-								leaseType = "static",
-								online = true,
-								active = true,
-							}
-							order[#order + 1] = key
+						if not local_macs[key] then
+							local is_up = (nstate == "REACHABLE" or nstate == "DELAY" or nstate == "PROBE" or nstate == "STALE" or nstate == "PERMANENT")
+							neigh_active[key] = is_up
+							if not by_mac[key] and is_up then
+								local sl_match = static_by_mac[key]
+								local resolved_host = (sl_match and sl_match.name and sl_match.name ~= "" and sl_match.name)
+									or hosts_by_ip[nip] or ""
+								by_mac[key] = {
+									hostname = resolved_host,
+									ip = nip,
+									mac = mac_fmt,
+									interface = ndev,
+									leaseExpires = "Static",
+									expires = "Static",
+									isStatic = true,
+									leaseType = "static",
+									online = true,
+									active = true,
+								}
+								order[#order + 1] = key
+							end
 						end
 					end
 				end
@@ -2068,21 +2135,86 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 		end
 	end
 
+	local disc_list = read_discovered_list(native)
+	local disc_by_mac, disc_by_ip = {}, {}
+	local l2_neighbors = {}
+	for _, dn in ipairs(disc_list) do
+		if type(dn) == "table" then
+			local dmac = (type(dn.mac) == "string" and dn.mac ~= "") and normalize_mac_key(dn.mac) or ""
+			if dmac ~= "" and not local_macs[dmac] then
+				disc_by_mac[dmac] = dn
+			end
+			if type(dn.ip) == "string" and dn.ip ~= "" and not disc_by_ip[dn.ip] then
+				disc_by_ip[dn.ip] = dn
+			end
+			if (dn.proto == "LLDP" or dn.proto == "CDP" or dn.proto == "MNDP") and (dmac == "" or not local_macs[dmac]) then
+				local lif = (type(dn.localIf) == "string" and dn.localIf ~= "") and dn.localIf or ""
+				local pnum, plbl = dev_to_port_info(lif)
+				if not pnum and dmac ~= "" and fdb_by_mac[dmac] then
+					pnum = tonumber(fdb_by_mac[dmac].port)
+					plbl = fdb_by_mac[dmac].label
+					if lif == "" then lif = fdb_by_mac[dmac].device or "" end
+				end
+				l2_neighbors[#l2_neighbors + 1] = {
+					mac = (type(dn.mac) == "string" and dn.mac ~= "") and format_mac_colon(dn.mac) or "",
+					ip = tostring(dn.ip or ""),
+					name = tostring(dn.name or ""),
+					proto = tostring(dn.proto),
+					model = (type(dn.model) == "string" and dn.model ~= "") and dn.model or nil,
+					systemDesc = (type(dn.systemDesc) == "string" and dn.systemDesc ~= "") and dn.systemDesc or nil,
+					remotePort = (type(dn.remotePort) == "string" and dn.remotePort ~= "") and dn.remotePort or nil,
+					localIf = lif ~= "" and lif or nil,
+					port = pnum,
+					portLabel = plbl,
+					vendor = (type(dn.vendor) == "string" and dn.vendor ~= "") and dn.vendor or nil,
+				}
+			end
+		end
+	end
+
 	local clients = {}
 	for _, key in ipairs(order) do
 		local c = by_mac[key]
-		if c and c.connectionType ~= "wifi" then
-			local fdb = fdb_by_mac[key]
-			if type(fdb) == "table" then
-				c.connectionType = "lan"
-				local fport = tonumber(fdb.port)
-				if fport then c.port = fport end
-				if type(fdb.label) == "string" and fdb.label ~= "" then
-					c.portLabel = fdb.label
+		if c and not local_macs[key] then
+			if c.connectionType ~= "wifi" then
+				local fdb = fdb_by_mac[key]
+				if type(fdb) == "table" then
+					c.connectionType = "lan"
+					local fport = tonumber(fdb.port)
+					if fport then c.port = fport end
+					if type(fdb.label) == "string" and fdb.label ~= "" then
+						c.portLabel = fdb.label
+					end
 				end
 			end
+
+			-- Merge multi-protocol discovery metadata (LLDP/CDP/MNDP -> DHCP/hosts -> mDNS -> NBNS -> HTTP -> OUI)
+			local dn = disc_by_mac[key] or disc_by_ip[c.ip]
+			if type(dn) == "table" then
+				local dproto = tostring(dn.proto or "")
+				local dname = trim(tostring(dn.name or ""))
+				local dmodel = trim(tostring(dn.model or ""))
+				local dvendor = trim(tostring(dn.vendor or ""))
+				local drport = trim(tostring(dn.remotePort or ""))
+				if dmodel ~= "" then c.deviceModel = dmodel end
+				if dvendor ~= "" then c.vendor = dvendor end
+				if drport ~= "" then c.remotePort = drport end
+
+				local is_l2 = (dproto == "LLDP" or dproto == "CDP" or dproto == "MNDP")
+				local cur_generic = (not c.hostname or c.hostname == "" or c.hostname == "*" or c.hostname == c.ip)
+				if is_l2 and dname ~= "" then
+					c.hostname = dname
+					c.discoveryProto = dproto
+				elseif cur_generic and dname ~= "" then
+					c.hostname = dname
+					c.discoveryProto = dproto ~= "" and dproto or c.discoveryProto
+				elseif not c.discoveryProto and dproto ~= "" then
+					c.discoveryProto = dproto
+				end
+			end
+
+			clients[#clients + 1] = c
 		end
-		clients[#clients + 1] = c
 	end
 	local known = load_known_devices(clients)
 	local device_meta = read_json(CFG.DEVICE_META_FILE)
@@ -2129,7 +2261,7 @@ local function read_clients(static_by_mac, native, wifi_status, force)
 		if a.active ~= b.active then return a.active end
 		return (a.ip or "") < (b.ip or "")
 	end)
-	return clients
+	return clients, l2_neighbors
 end
 
 local function parse_vsz_mb(vsz)
@@ -3656,7 +3788,7 @@ local function is_speedtest_running()
 	return false, nil
 end
 
-local function read_switch_ports()
+local function read_switch_ports(rates)
 	local ports = {}
 	local disabled_ports = read_json(CFG.PORT_STATE_FILE)
 	if type(disabled_ports) ~= "table" then disabled_ports = {} end
@@ -3754,13 +3886,17 @@ local function read_switch_ports()
 			if wan_devs[ifn] then
 				role = (wan_devs[ifn] == "wan") and "WAN" or "WAN2"
 			end
+			local pr = (type(rates) == "table" and rates[ifn]) or { rxBps = 0, txBps = 0 }
 			ports[#ports + 1] = {
 				id = pid,
+				device = ifn,
 				label = "GE" .. tostring(pid),
 				role = role,
 				connected = connected,
 				enabled = en,
 				speedMbps = spd,
+				rxBps = tonumber(pr.rxBps) or 0,
+				txBps = tonumber(pr.txBps) or 0,
 				duplex = (connected and (dup == "full" or dup == "half")) and dup or nil,
 			}
 		end
@@ -3865,7 +4001,7 @@ local function handle_overview(q)
 					break
 				end
 			end
-			local r = rates[dev] or { rxMbps = 0, txMbps = 0, rxTotalGb = 0, txTotalGb = 0, rxPackets = 0, txPackets = 0 }
+			local r = rates[dev] or { rxMbps = 0, txMbps = 0, rxBps = 0, txBps = 0, rxTotalGb = 0, txTotalGb = 0, rxPackets = 0, txPackets = 0 }
 			ifaces[#ifaces + 1] = {
 				id = iface.interface,
 				name = string.upper(iface.interface),
@@ -3876,6 +4012,8 @@ local function handle_overview(q)
 				gateway = gw,
 				rxMbps = r.rxMbps,
 				txMbps = r.txMbps,
+				rxBps = tonumber(r.rxBps) or 0,
+				txBps = tonumber(r.txBps) or 0,
 				rxTotalGb = r.rxTotalGb,
 				txTotalGb = r.txTotalGb,
 				rxPackets = r.rxPackets,
@@ -3943,7 +4081,7 @@ local function handle_overview(q)
 
 		mem_obj = native.memory
 		storage_obj = type(native.storage) == "table" and native.storage or read_storage()
-		ports_obj = (type(native.switchPorts) == "table" and #native.switchPorts > 0) and native.switchPorts or read_switch_ports()
+		ports_obj = (type(native.switchPorts) == "table" and #native.switchPorts > 0) and native.switchPorts or read_switch_ports(rates)
 		procs_obj = type(native.processes) == "table" and native.processes or read_processes(cpu_threads)
 	else
 		local cpu = read_cpu_details()
@@ -3962,7 +4100,7 @@ local function handle_overview(q)
 		primary_temp_c, thermal_zones = read_thermals()
 		mem_obj = read_memory(sys_info)
 		storage_obj = read_storage()
-		ports_obj = read_switch_ports()
+		ports_obj = read_switch_ports(rates)
 		procs_obj = read_processes(cpu_threads)
 	end
 
@@ -3984,7 +4122,7 @@ local function handle_overview(q)
 		static_leases, static_by_mac, ignored_hosts = DHCP.read_hosts()
 	end
 
-	local overview_clients = read_clients(static_by_mac, native, wifi_status, force_probe)
+	local overview_clients, overview_neighbors = read_clients(static_by_mac, native, wifi_status, force_probe)
 	local dhcp_acl, bl_by_mac = DHCP.read_access_control(
 		overview_clients,
 		static_leases,
@@ -4037,6 +4175,7 @@ local function handle_overview(q)
 		interfaces = ifaces,
 		switchPorts = ports_obj,
 		clients = overview_clients,
+		neighbors = overview_neighbors or {},
 		staticLeases = static_leases,
 		dhcpAccessControl = dhcp_acl,
 		clientControlStatus = read_json(CFG.CLIENT_CONTROL_STATUS_FILE),

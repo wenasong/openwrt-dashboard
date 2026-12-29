@@ -32,7 +32,7 @@ if [ "$#" -gt 0 ]; then
     TARGETS="$*"
     EXPLICIT_TARGETS=1
 else
-    TARGETS="dashboard-telemetry dashboard-probe node-agent dashboard-cgi dashboard-gpsd"
+    TARGETS="dashboard-telemetry dashboard-probe node-agent dashboard-cgi dashboard-gpsd dashboard-discover"
 fi
 
 FTLC_VERSION="$("$FTLC" --version 2>&1 | head -n 1)"

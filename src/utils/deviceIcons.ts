@@ -78,22 +78,44 @@ export function guessClientIconKind(name: string): DeviceIconKind {
 }
 
 export function resolveClientIcon(
-  client: Pick<DhcpClient, 'hostname' | 'alias' | 'icon'>
+  client: Pick<DhcpClient, 'hostname' | 'alias' | 'icon' | 'deviceModel' | 'vendor'>
 ): React.FC<{ className?: string }> {
   if (client.icon && ICON_MAP[client.icon]) {
     return ICON_MAP[client.icon]
   }
-  const guessed = guessClientIconKind(client.alias || client.hostname || '')
+  const hint = [client.alias, client.hostname, client.deviceModel, client.vendor]
+    .filter(Boolean)
+    .join(' ')
+  const guessed = guessClientIconKind(hint)
   return ICON_MAP[guessed] || Laptop
 }
 
 export function getClientDisplayName(
-  client: Pick<DhcpClient, 'hostname' | 'alias' | 'ip' | 'isStatic' | 'leaseType'>
+  client: Pick<DhcpClient, 'hostname' | 'alias' | 'ip' | 'isStatic' | 'leaseType' | 'vendor'>
 ): string {
   const alias = client.alias?.trim()
   if (alias) return alias
   const host = client.hostname?.trim()
-  if (host && host !== '*') return host
+  if (host && host !== '*' && host.toLowerCase() !== 'unknown') return host
+  const vendor = client.vendor?.trim()
+  if (vendor) return `${vendor} Device`
   if (client.isStatic || client.leaseType === 'static') return 'Static Host'
   return client.ip
+}
+
+export function getDiscoveryProtoBadgeClass(proto?: string): string {
+  const p = (proto || '').toUpperCase()
+  if (p === 'LLDP' || p === 'CDP' || p === 'MNDP') {
+    return 'bg-violet-500/15 text-violet-700 ring-1 ring-inset ring-violet-500/25 dark:text-violet-300'
+  }
+  if (p === 'MDNS') {
+    return 'bg-cyan-500/15 text-cyan-700 ring-1 ring-inset ring-cyan-500/25 dark:text-cyan-300'
+  }
+  if (p === 'NBNS') {
+    return 'bg-teal-500/15 text-teal-700 ring-1 ring-inset ring-teal-500/25 dark:text-teal-300'
+  }
+  if (p === 'HTTP') {
+    return 'bg-sky-500/15 text-sky-700 ring-1 ring-inset ring-sky-500/25 dark:text-sky-300'
+  }
+  return 'bg-slate-500/12 text-slate-600 ring-1 ring-inset ring-slate-500/20 dark:text-slate-300'
 }

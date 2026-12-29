@@ -655,6 +655,8 @@ static bool merge_system_object(buf_t *out, slice_t meta_sys,
 static bool is_netrate_key(const char *k, size_t klen) {
     return (klen == 6  && memcmp(k, "rxMbps", 6) == 0) ||
            (klen == 6  && memcmp(k, "txMbps", 6) == 0) ||
+           (klen == 5  && memcmp(k, "rxBps", 5) == 0) ||
+           (klen == 5  && memcmp(k, "txBps", 5) == 0) ||
            (klen == 9  && memcmp(k, "rxTotalGb", 9) == 0) ||
            (klen == 9  && memcmp(k, "txTotalGb", 9) == 0) ||
            (klen == 9  && memcmp(k, "rxPackets", 9) == 0) ||
@@ -721,10 +723,10 @@ static void merge_single_interface(buf_t *out, slice_t iface_obj, slice_t net_ra
         break;
     }
 
-    static const char *const rate_keys[6] = {
-        "rxMbps", "txMbps", "rxTotalGb", "txTotalGb", "rxPackets", "txPackets"
+    static const char *const rate_keys[8] = {
+        "rxMbps", "txMbps", "rxBps", "txBps", "rxTotalGb", "txTotalGb", "rxPackets", "txPackets"
     };
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 8; i++) {
         slice_t rv;
         if (json_get_field(rate_obj, rate_keys[i], &rv)) {
             append_kv_slice(out, &first, rate_keys[i], rv);
@@ -903,6 +905,8 @@ static bool try_serve_fast_overview(void) {
 
     if (json_get_field(meta_obj, "clients", &v))             append_kv_slice(&out, &first, "clients", v);
     else                                                     append_kv_lit(&out, &first, "clients", "[]");
+    if (json_get_field(meta_obj, "neighbors", &v))           append_kv_slice(&out, &first, "neighbors", v);
+    else                                                     append_kv_lit(&out, &first, "neighbors", "[]");
     if (json_get_field(meta_obj, "staticLeases", &v))        append_kv_slice(&out, &first, "staticLeases", v);
     else if (json_get_field(tel_obj, "staticLeases", &v))    append_kv_slice(&out, &first, "staticLeases", v);
     else                                                     append_kv_lit(&out, &first, "staticLeases", "[]");

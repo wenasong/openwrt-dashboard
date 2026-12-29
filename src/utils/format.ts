@@ -105,6 +105,26 @@ export function formatMbps(mbps: number): string {
   return `${safe.toFixed(1)} Mbps`
 }
 
+function formatBitsCompact(bitsPerSec: number): string {
+  const safe = Number.isFinite(bitsPerSec) ? Math.max(0, bitsPerSec) : 0
+  if (safe < 1000) return '0'
+  if (safe < 1_000_000) return `${Math.round(safe / 1000)}K`
+  if (safe < 10_000_000) return `${(safe / 1_000_000).toFixed(1)}M`
+  if (safe < 1_000_000_000) return `${Math.round(safe / 1_000_000)}M`
+  return `${(safe / 1_000_000_000).toFixed(1)}G`
+}
+
+export function formatEdgeRate(rxBps?: number, txBps?: number): string {
+  const rx = Number.isFinite(rxBps) ? Math.max(0, rxBps!) : 0
+  const tx = Number.isFinite(txBps) ? Math.max(0, txBps!) : 0
+  const rxBits = rx * 8
+  const txBits = tx * 8
+  if (rxBits < 1000 && txBits < 1000) {
+    return '↓0 ↑0'
+  }
+  return `↓${formatBitsCompact(rxBits)} ↑${formatBitsCompact(txBits)}`
+}
+
 export function maskIp(ip: string): string {
   if (!ip || typeof ip !== 'string') return '•••.•••.•••.•••'
   const parts = ip.split('.')

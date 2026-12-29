@@ -316,6 +316,7 @@ export async function fetchDashboardSnapshot(
       storage: Array.isArray(data.storage) ? data.storage : [],
       interfaces: Array.isArray(data.interfaces) ? data.interfaces : [],
       switchPorts: Array.isArray(data.switchPorts) ? data.switchPorts : [],
+      neighbors: Array.isArray(data.neighbors) ? data.neighbors : [],
       mwan3: data.mwan3
         ? {
             ...data.mwan3,

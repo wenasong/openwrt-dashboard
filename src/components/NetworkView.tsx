@@ -55,6 +55,7 @@ import {
 import {
   DEVICE_ICON_OPTIONS,
   getClientDisplayName,
+  getDiscoveryProtoBadgeClass,
   resolveClientIcon,
 } from '../utils/deviceIcons'
 import { formatMbps, formatShortUptime, formatWanLabel, pickActiveWan } from '../utils/format'
@@ -611,6 +612,10 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
       c.hostname.toLowerCase().includes(q) ||
       (c.alias ?? '').toLowerCase().includes(q) ||
       (c.notes ?? '').toLowerCase().includes(q) ||
+      (c.vendor ?? '').toLowerCase().includes(q) ||
+      (c.deviceModel ?? '').toLowerCase().includes(q) ||
+      (c.discoveryProto ?? '').toLowerCase().includes(q) ||
+      (c.portLabel ?? '').toLowerCase().includes(q) ||
       c.ip.includes(q) ||
       (c.staticLeaseIp ?? '').includes(q) ||
       c.mac.toLowerCase().includes(q) ||
@@ -2724,15 +2729,48 @@ export const NetworkView: React.FC<NetworkViewProps> = ({
                                 New
                               </span>
                             )}
+                            {client.discoveryProto &&
+                              client.discoveryProto.toUpperCase() !== 'DHCP' && (
+                                <span
+                                  title={`Discovered via ${client.discoveryProto}${client.remotePort ? ` (${client.remotePort})` : ''}`}
+                                  className={`font-mono-tabular inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[9.5px] font-semibold ${getDiscoveryProtoBadgeClass(client.discoveryProto)}`}
+                                >
+                                  {client.discoveryProto.toUpperCase() === 'MDNS'
+                                    ? 'mDNS'
+                                    : client.discoveryProto.toUpperCase()}
+                                </span>
+                              )}
                           </div>
-                          {(hasAlias || client.notes) && (
-                            <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-slate-400">
+                          {(hasAlias ||
+                            client.notes ||
+                            client.deviceModel ||
+                            client.vendor ||
+                            client.remotePort) && (
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-400">
                               {hasAlias && (
                                 <span className="font-mono-tabular max-w-[140px] truncate">
                                   {client.hostname}
                                 </span>
                               )}
-                              {hasAlias && client.notes && <span>·</span>}
+                              {client.deviceModel && (
+                                <span className="max-w-[150px] truncate text-slate-500 dark:text-slate-400">
+                                  {client.deviceModel}
+                                </span>
+                              )}
+                              {client.vendor &&
+                                (!client.deviceModel ||
+                                  !client.deviceModel
+                                    .toLowerCase()
+                                    .includes(client.vendor.toLowerCase())) && (
+                                  <span className="max-w-[120px] truncate text-slate-500 dark:text-slate-400">
+                                    {client.vendor}
+                                  </span>
+                                )}
+                              {client.remotePort && (
+                                <span className="font-mono-tabular text-[10px] text-violet-600 dark:text-violet-400">
+                                  {client.remotePort}
+                                </span>
+                              )}
                               {client.notes && (
                                 <span className="max-w-[140px] truncate text-slate-500 dark:text-slate-400">
                                   {client.notes}

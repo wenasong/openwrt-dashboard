@@ -158,6 +158,10 @@ export interface SwitchPortInfo {
   enabled?: boolean
   speedMbps: number
   duplex?: 'full' | 'half'
+  rxBps?: number
+  txBps?: number
+  rxMbps?: number
+  txMbps?: number
 }
 
 export interface StaticDhcpLease {
@@ -251,6 +255,25 @@ export interface DhcpClient {
   inactiveSeconds?: number
   rxKbps?: number
   txKbps?: number
+  discoveryProto?: 'LLDP' | 'CDP' | 'MNDP' | 'mDNS' | 'NBNS' | 'HTTP' | 'DHCP' | 'OUI' | string
+  deviceModel?: string
+  vendor?: string
+  remotePort?: string
+}
+
+export interface L2Neighbor {
+  mac: string
+  ip?: string
+  name?: string
+  proto: 'LLDP' | 'CDP' | 'MNDP' | 'mDNS' | 'NBNS' | 'HTTP' | 'OUI' | string
+  model?: string
+  systemDesc?: string
+  remotePort?: string
+  localIf?: string
+  port?: number
+  portLabel?: string
+  vendor?: string
+  lastSeen?: number | string
 }
 
 export interface ProcessItem {
@@ -546,6 +569,7 @@ export interface DashboardSnapshot {
   storage: StorageMount[]
   interfaces: NetworkInterface[]
   switchPorts?: SwitchPortInfo[]
+  neighbors?: L2Neighbor[]
   clients: DhcpClient[]
   staticLeases?: StaticDhcpLease[]
   dhcpAccessControl?: DhcpAccessControl

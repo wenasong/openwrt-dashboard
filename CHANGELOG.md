@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.1.0] - 2026-12-29
 
 ### Added
+- **Multi-Protocol LAN Discovery (`dashboard-discover`) & Realtime Per-Port Topology Rates**:
+  - Added FTLC `0.5.4` C23 zero-fork discovery daemon (`openwrt/native/dashboard-discover.c` + `openwrt/etc/init.d/dashboard-discover`, `102 KB` static ELF, `~280 kB` VmRSS, `0` AVX/FMA/BMI2) supporting passive L2 **LLDP** (`0x88cc`) / **CDP** (`0x2000`), **MNDP** (UDP `:5678`), **mDNS** (UDP `:5353` + reverse PTR), **NetBIOS NBSTAT** (UDP `:137`), non-blocking **HTTP `<title>`** (`:80`/`:18789`, 16 KiB buffer), and built-in IEEE **OUI** vendor lookup, atomically writing `/tmp/dashboard-neighbors.json`.
+  - Exposed live per-port `rxBps`/`txBps` on `switchPorts[]` (`GE1`–`GE4`) and `interfaces[]`, filtered local router MACs out of `clients[]`, merged `neighbors[]` + client `discoveryProto`/`deviceModel`/`vendor`/`remotePort` in `dashboard-telemetry`, `dashboard-cgi`, and `dashboard-api`.
+  - Upgraded `TopologyView` & `NetworkView` with live 2-line TX/RX rate pills on active WAN/LAN/Wi-Fi edges, smart L2 switch identification from `neighbors[]`/switch hosts, and discovery protocol badges (`LLDP`/`CDP`/`MNDP`/`mDNS`/`NBNS`/`HTTP`/`OUI`).
 - **Per-WAN Internet Sources, Active Load-Balanced Shares, Static IP Clients & Root `/` Redirect**:
   - Added zero-fork `dashboard-probe wan-sources` (`SO_MARK` + `SO_BINDTODEVICE` ICMP + parallel GeoIP) and merged per-WAN `publicIp`, `isp`, `asn`, `latencyMs`, `jitterMs`, and `lossPct` into `mwan3.interfaces[]` (with cellular operator fallback for Hot-Standby LTE).
   - Fixed `mwan3` active-tier weight share computation (`compute_mwan3_policy_shares`) so all balanced uplinks (e.g. `WAN 1` 60% + `WAN 2` 40%) report `active: true` and true `sharePct`, with unified labels (`WAN 1`, `WAN 2`, `WAN 3`, `LTE`) across `Mwan3Card`, `NetworkView`, and 1-to-1 per-WAN Internet Source cards on `TopologyView` (zero badge/text overlaps).

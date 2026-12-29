@@ -5,12 +5,13 @@ import type {
   DhcpClient,
   GpsInfo,
   IpCamera,
+  L2Neighbor,
   Mwan3InterfaceStatus,
   NetworkInterface,
   NtpInfo,
   SwitchPortInfo,
 } from '../types/dashboard'
-import { formatWanLabel, getUplinkSharePct, pickActiveWan } from './format'
+import { formatEdgeRate, formatWanLabel, getUplinkSharePct, pickActiveWan } from './format'
 import { getClientDisplayName } from './deviceIcons'
 
 export type TopologyOrientation = 'LR' | 'TB'
@@ -79,6 +80,8 @@ export interface TopologyNodeData {
   gatewayEngine?: string
   gatewayCpuSummary?: string
   port?: SwitchPortInfo
+  neighbor?: L2Neighbor
+  discoveryProto?: string
   server?: ArmMiniServer
   camera?: IpCamera
   client?: DhcpClient
@@ -104,6 +107,8 @@ export interface TopologyEdge {
   sourceId: string
   targetId: string
   label?: string
+  rateLabel?: string
+  trafficBps?: number
   tone: TopologyEdgeTone
   animated?: boolean
   slowAnimated?: boolean
@@ -140,6 +145,8 @@ export interface TopologyGraphResult {
 interface TreeItem {
   node: TopologyNodeData
   edgeLabel?: string
+  edgeRateLabel?: string
+  edgeTrafficBps?: number
   edgeTone?: TopologyEdgeTone
   edgeAnimated?: boolean
   edgeSlowAnimated?: boolean
@@ -190,6 +197,43 @@ function formatCompactRate(mbps: number): string {
   if (safe < 0.001) return '0'
   if (safe < 1) return `${Math.round(safe * 1000)}k`
   return `${safe.toFixed(1)}M`
+}
+
+function getPortBps(port?: SwitchPortInfo): { rxBps: number; txBps: number; hasData: boolean } {
+  if (!port) return { rxBps: 0, txBps: 0, hasData: false }
+  const hasRaw =
+    typeof port.rxBps === 'number' ||
+    typeof port.txBps === 'number' ||
+    typeof port.rxMbps === 'number' ||
+    typeof port.txMbps === 'number'
+  const rxBps =
+    typeof port.rxBps === 'number' && Number.isFinite(port.rxBps)
+      ? Math.max(0, port.rxBps)
+      : typeof port.rxMbps === 'number' && Number.isFinite(port.rxMbps)
+        ? Math.max(0, port.rxMbps * 125_000)
+        : 0
+  const txBps =
+    typeof port.txBps === 'number' && Number.isFinite(port.txBps)
+      ? Math.max(0, port.txBps)
+      : typeof port.txMbps === 'number' && Number.isFinite(port.txMbps)
+        ? Math.max(0, port.txMbps * 125_000)
+        : 0
+  return { rxBps, txBps, hasData: hasRaw }
+}
+
+function isSwitchClassHost(name?: string, model?: string): boolean {
+  const hint = `${name || ''} ${model || ''}`.trim()
+  if (!hint) return false
+  return /\b(sw|switch|crs\d*|css\d*|usw|es-?\d+\w*|gs-?\d+\w*|sg-?\d+\w*|tl-sg|managed|dgs-|jgs)\b/i.test(hint)
+}
+
+function normalizeDiscoveryBadge(proto?: string): string | undefined {
+  const p = (proto || '').trim()
+  if (!p) return undefined
+  const up = p.toUpperCase()
+  if (up === 'DHCP') return undefined
+  if (up === 'MDNS') return 'mDNS'
+  return up
 }
 
 function normalizeWifiBand(rawBand?: string): '6G' | '5G' | '2.4G' | 'Wi-Fi' {
@@ -333,7 +377,20 @@ function matchesSearchQuery(node: TopologyNodeData, query: string): boolean {
       node.client.mac.toLowerCase().includes(q) ||
       node.client.hostname.toLowerCase().includes(q) ||
       (node.client.alias && node.client.alias.toLowerCase().includes(q)) ||
-      (node.client.portLabel && node.client.portLabel.toLowerCase().includes(q))
+      (node.client.portLabel && node.client.portLabel.toLowerCase().includes(q)) ||
+      (node.client.vendor && node.client.vendor.toLowerCase().includes(q)) ||
+      (node.client.deviceModel && node.client.deviceModel.toLowerCase().includes(q)) ||
+      (node.client.discoveryProto && node.client.discoveryProto.toLowerCase().includes(q))
+    ) {
+      return true
+    }
+  }
+  if (node.neighbor) {
+    if (
+      (node.neighbor.name && node.neighbor.name.toLowerCase().includes(q)) ||
+      (node.neighbor.model && node.neighbor.model.toLowerCase().includes(q)) ||
+      (node.neighbor.vendor && node.neighbor.vendor.toLowerCase().includes(q)) ||
+      (node.neighbor.proto && node.neighbor.proto.toLowerCase().includes(q))
     ) {
       return true
     }
@@ -417,6 +474,7 @@ export function buildTopologyGraph(
 
   const servers = Array.isArray(snapshot.servers) ? snapshot.servers : []
   const cameras = Array.isArray(snapshot.cameras) ? snapshot.cameras : []
+  const neighbors = Array.isArray(snapshot.neighbors) ? snapshot.neighbors : []
   const netInterfaces = Array.isArray(snapshot.interfaces) ? snapshot.interfaces : []
   const rawSwitchPorts = Array.isArray(snapshot.switchPorts) ? snapshot.switchPorts : []
   const switchPorts = [...rawSwitchPorts].sort((a, b) => a.id - b.id)
@@ -521,7 +579,9 @@ export function buildTopologyGraph(
     client?: DhcpClient,
     edgeLabel?: string,
     edgeTone?: TopologyEdgeTone,
-    edgeAnimated?: boolean
+    edgeAnimated?: boolean,
+    edgeRateLabel?: string,
+    edgeTrafficBps?: number
   ): TreeItem => {
     const status: TopologyNodeStatus =
       server.status === 'online'
@@ -539,6 +599,7 @@ export function buildTopologyGraph(
       meta: `${server.model || server.arch} · ${server.containersRunning}/${server.containersTotal} svc`,
       status,
       untrusted: client?.trusted === false,
+      discoveryProto: normalizeDiscoveryBadge(client?.discoveryProto),
       server,
       client,
     }
@@ -546,6 +607,8 @@ export function buildTopologyGraph(
     return {
       node,
       edgeLabel,
+      edgeRateLabel,
+      edgeTrafficBps,
       edgeTone: edgeTone ?? (status === 'offline' ? 'offline' : 'gigabit'),
       edgeAnimated: edgeAnimated ?? status === 'online',
       children: [],
@@ -557,7 +620,9 @@ export function buildTopologyGraph(
     client?: DhcpClient,
     edgeLabel?: string,
     edgeTone?: TopologyEdgeTone,
-    edgeAnimated?: boolean
+    edgeAnimated?: boolean,
+    edgeRateLabel?: string,
+    edgeTrafficBps?: number
   ): TreeItem => {
     const status: TopologyNodeStatus = camera.status === 'online' ? 'online' : 'offline'
     const node: TopologyNodeData = {
@@ -570,6 +635,7 @@ export function buildTopologyGraph(
       meta: `${camera.location || camera.brand}${camera.latencyMs > 0 ? ` · ${Math.round(camera.latencyMs)}ms` : ''}`,
       status,
       untrusted: client?.trusted === false,
+      discoveryProto: normalizeDiscoveryBadge(client?.discoveryProto),
       camera,
       client,
     }
@@ -577,6 +643,8 @@ export function buildTopologyGraph(
     return {
       node,
       edgeLabel,
+      edgeRateLabel,
+      edgeTrafficBps,
       edgeTone: edgeTone ?? (status === 'offline' ? 'offline' : 'fast'),
       edgeAnimated: edgeAnimated ?? false,
       children: [],
@@ -587,7 +655,9 @@ export function buildTopologyGraph(
     client: DhcpClient,
     edgeLabel?: string,
     edgeTone?: TopologyEdgeTone,
-    edgeAnimated?: boolean
+    edgeAnimated?: boolean,
+    edgeRateLabel?: string,
+    edgeTrafficBps?: number
   ): TreeItem => {
     const status: TopologyNodeStatus = client.active ? 'online' : 'idle'
     const displayName = getClientDisplayName(client)
@@ -598,12 +668,13 @@ export function buildTopologyGraph(
         client.leaseExpires === 'Static' ||
         client.leaseExpires === 'Static Lease'
     )
+    const discoveryProto = normalizeDiscoveryBadge(client.discoveryProto)
     const rateHint =
       (client.rxKbps ?? 0) > 0 || (client.txKbps ?? 0) > 0
         ? `↓${Math.round(client.rxKbps ?? 0)}k ↑${Math.round(client.txKbps ?? 0)}k`
         : client.rssi !== undefined
           ? `${client.rssi} dBm`
-          : client.mac
+          : client.deviceModel || client.vendor || client.mac
     const node: TopologyNodeData = {
       id: `client-${client.mac || client.ip}`,
       kind: 'client',
@@ -611,6 +682,7 @@ export function buildTopologyGraph(
       subtitle: client.ip,
       badge: client.portLabel || (client.connectionType === 'wifi' ? client.band || 'Wi-Fi' : 'LAN'),
       secondaryBadge: client.blocked ? 'Blocked' : isStaticClient ? 'Static' : undefined,
+      discoveryProto,
       meta: rateHint,
       status,
       untrusted: client.trusted === false,
@@ -620,6 +692,8 @@ export function buildTopologyGraph(
     return {
       node,
       edgeLabel,
+      edgeRateLabel,
+      edgeTrafficBps,
       edgeTone: edgeTone ?? (client.active ? 'fast' : 'offline'),
       edgeAnimated: edgeAnimated ?? false,
       children: [],
@@ -678,16 +752,58 @@ export function buildTopologyGraph(
 
   const gatewayChildren: TreeItem[] = []
 
-  // 1. Physical LAN Switch Ports (dynamic from snapshot.switchPorts + FTLC brforward FDB)
+  // 1. Physical LAN Switch Ports (dynamic from snapshot.switchPorts + FTLC brforward FDB + L2 Neighbors)
   for (const port of lanPorts) {
     const devices = portBuckets.get(port.id) ?? []
     const speedShort = formatLinkSpeedShort(port.speedMbps)
     const portEdgeLabel = port.connected ? `${port.label} · ${speedShort}` : `${port.label} · Down`
+    const { rxBps, txBps, hasData: hasPortRate } = getPortBps(port)
+    const portTrafficBps = rxBps + txBps
+    const portRateLabel =
+      port.connected && hasPortRate ? formatEdgeRate(rxBps, txBps) : undefined
+
+    const portNeighbors = neighbors.filter(
+      (n) =>
+        n.port === port.id ||
+        (n.portLabel && n.portLabel.toUpperCase() === port.label.toUpperCase())
+    )
+    const l2SwitchNeighbor =
+      portNeighbors.find((n) =>
+        ['LLDP', 'CDP', 'MNDP'].includes((n.proto || '').toUpperCase())
+      ) ?? portNeighbors[0]
 
     if (devices.length === 0) {
       const showEmptyPort =
         (port.connected && filter !== 'untrusted') || (!port.connected && filter === 'all')
       if (!showEmptyPort) continue
+
+      if (port.connected && l2SwitchNeighbor) {
+        inferredSwitches += 1
+        const swProto = normalizeDiscoveryBadge(l2SwitchNeighbor.proto)
+        const swNode: TopologyNodeData = {
+          id: `switch-port-${port.id}`,
+          kind: 'switch',
+          title: l2SwitchNeighbor.name || l2SwitchNeighbor.model || `L2 Switch (${port.label})`,
+          subtitle: l2SwitchNeighbor.ip || `${port.label} · ${speedShort}`,
+          badge: swProto || speedShort,
+          meta: l2SwitchNeighbor.model || l2SwitchNeighbor.vendor || `Discovered on ${port.label}`,
+          status: 'online',
+          port,
+          neighbor: l2SwitchNeighbor,
+          discoveryProto: swProto,
+        }
+        swNode.matchedSearch = matchesSearchQuery(swNode, q)
+        gatewayChildren.push({
+          node: swNode,
+          edgeLabel: portEdgeLabel,
+          edgeRateLabel: portRateLabel,
+          edgeTrafficBps: portTrafficBps,
+          edgeTone: port.speedMbps >= 1000 ? 'gigabit' : 'fast',
+          edgeAnimated: portTrafficBps > 2048 || port.speedMbps >= 1000,
+          children: [],
+        })
+        continue
+      }
 
       const portNode: TopologyNodeData = {
         id: `port-${port.id}`,
@@ -706,6 +822,8 @@ export function buildTopologyGraph(
       gatewayChildren.push({
         node: portNode,
         edgeLabel: portEdgeLabel,
+        edgeRateLabel: portRateLabel,
+        edgeTrafficBps: portTrafficBps,
         edgeTone: port.connected ? (port.speedMbps >= 1000 ? 'gigabit' : 'fast') : 'offline',
         edgeAnimated: false,
         children: [],
@@ -713,21 +831,27 @@ export function buildTopologyGraph(
       continue
     }
 
-    if (devices.length === 1) {
+    if (devices.length === 1 && !l2SwitchNeighbor) {
       const only = devices[0]
       const tone = portEdgeTone(port)
-      const animated = port.connected && port.speedMbps >= 1000
+      const animated = port.connected && (port.speedMbps >= 1000 || portTrafficBps > 2048)
       if (only.kind === 'server') {
-        gatewayChildren.push(makeServerItem(only.server, only.client, portEdgeLabel, tone, animated))
+        gatewayChildren.push(
+          makeServerItem(only.server, only.client, portEdgeLabel, tone, animated, portRateLabel, portTrafficBps)
+        )
       } else if (only.kind === 'camera') {
-        gatewayChildren.push(makeCameraItem(only.camera, only.client, portEdgeLabel, tone, animated))
+        gatewayChildren.push(
+          makeCameraItem(only.camera, only.client, portEdgeLabel, tone, animated, portRateLabel, portTrafficBps)
+        )
       } else {
-        gatewayChildren.push(makeClientItem(only.client, portEdgeLabel, tone, animated))
+        gatewayChildren.push(
+          makeClientItem(only.client, portEdgeLabel, tone, animated, portRateLabel, portTrafficBps)
+        )
       }
       continue
     }
 
-    // >1 wired devices on a single physical RJ45 port -> auto-infer Unmanaged L2 Switch!
+    // >1 wired devices on a single physical RJ45 port (or explicit L2 neighbor) -> L2 Switch node!
     inferredSwitches += 1
     const portServers = devices.filter(
       (d): d is Extract<PlacedDevice, { kind: 'server' }> => d.kind === 'server'
@@ -738,6 +862,12 @@ export function buildTopologyGraph(
     const portClients = devices
       .filter((d): d is Extract<PlacedDevice, { kind: 'client' }> => d.kind === 'client')
       .map((d) => d.client)
+
+    const switchClassClient = portClients.find(
+      (c) =>
+        ['LLDP', 'CDP', 'MNDP'].includes((c.discoveryProto || '').toUpperCase()) ||
+        isSwitchClassHost(c.alias || c.hostname, c.deviceModel)
+    )
 
     const swOnlineCount =
       portServers.filter((d) => d.server.status !== 'offline').length +
@@ -787,16 +917,35 @@ export function buildTopologyGraph(
       })),
     ]
 
+    const discoveredSwitchName =
+      l2SwitchNeighbor?.name?.trim() ||
+      l2SwitchNeighbor?.model?.trim() ||
+      (switchClassClient ? getClientDisplayName(switchClassClient) : '') ||
+      `L2 Switch (${port.label})`
+    const discoveredSwitchProto = normalizeDiscoveryBadge(
+      l2SwitchNeighbor?.proto || switchClassClient?.discoveryProto
+    )
+    const switchSubtitle = l2SwitchNeighbor?.ip
+      ? `${l2SwitchNeighbor.ip} · ${devices.length} hosts`
+      : `${devices.length} wired hosts · ${speedShort}`
+    const switchMeta =
+      l2SwitchNeighbor?.model ||
+      l2SwitchNeighbor?.vendor ||
+      switchClassClient?.deviceModel ||
+      `FDB on ${port.label}`
+
     const switchNode: TopologyNodeData = {
       id: `switch-port-${port.id}`,
       kind: 'switch',
-      title: `L2 Switch (${port.label})`,
-      subtitle: `${devices.length} wired hosts · ${speedShort}`,
+      title: discoveredSwitchName,
+      subtitle: switchSubtitle,
       badge: `${swOnlineCount}/${devices.length}`,
-      meta: `FDB on ${port.label}`,
+      discoveryProto: discoveredSwitchProto,
+      meta: switchMeta,
       status: swStatus,
       untrusted: devices.some((d) => d.client?.trusted === false),
       port,
+      neighbor: l2SwitchNeighbor,
       switchDeviceCount: devices.length,
       switchChildren: switchChildrenSummaries,
     }
@@ -805,8 +954,10 @@ export function buildTopologyGraph(
     gatewayChildren.push({
       node: switchNode,
       edgeLabel: portEdgeLabel,
+      edgeRateLabel: portRateLabel,
+      edgeTrafficBps: portTrafficBps,
       edgeTone: portEdgeTone(port, swStatus),
-      edgeAnimated: port.connected && port.speedMbps >= 1000,
+      edgeAnimated: port.connected && (port.speedMbps >= 1000 || portTrafficBps > 2048),
       children: swChildren,
     })
   }
@@ -864,9 +1015,15 @@ export function buildTopologyGraph(
     }
     bandNode.matchedSearch = matchesSearchQuery(bandNode, q)
 
+    const bandRxBps = allLinked.reduce((sum, c) => sum + Math.max(0, (c.rxKbps ?? 0) * 125), 0)
+    const bandTxBps = allLinked.reduce((sum, c) => sum + Math.max(0, (c.txKbps ?? 0) * 125), 0)
+    const bandTrafficBps = bandRxBps + bandTxBps
+
     gatewayChildren.push({
       node: bandNode,
       edgeLabel: `Wi-Fi ${band}`,
+      edgeRateLabel: activeInBand > 0 && bandTrafficBps > 0 ? formatEdgeRate(bandRxBps, bandTxBps) : undefined,
+      edgeTrafficBps: bandTrafficBps,
       edgeTone: activeInBand > 0 ? 'wifi' : 'offline',
       edgeSlowAnimated: activeInBand > 0,
       children: bandChildren,
@@ -909,6 +1066,8 @@ export function buildTopologyGraph(
     srcEdgeAnimated: boolean
     srcEdgeDashed: boolean
     gwEdgeLabel: string
+    gwEdgeRateLabel?: string
+    trafficBps: number
     gwEdgeTone: TopologyEdgeTone
     gwEdgeAnimated: boolean
     gwEdgeDashed: boolean
@@ -1150,6 +1309,12 @@ export function buildTopologyGraph(
             ? `T${mwan.tier} · Online`
             : `T${mwan.tier} · ${norm === 'disabled' ? 'Paused' : 'Down'}`
 
+      const portBps = getPortBps(matchingWanPort)
+      const wanRxBps = portBps.hasData ? portBps.rxBps : Math.max(0, Number(mwan.rxMbps || 0) * 125_000)
+      const wanTxBps = portBps.hasData ? portBps.txBps : Math.max(0, Number(mwan.txMbps || 0) * 125_000)
+      const wanTrafficBps = wanRxBps + wanTxBps
+      const gwEdgeRateLabel = isOnline ? formatEdgeRate(wanRxBps, wanTxBps) : undefined
+
       uplinkPairs.push({
         sourceNode,
         uplinkNode,
@@ -1157,6 +1322,8 @@ export function buildTopologyGraph(
         srcEdgeAnimated: isActive,
         srcEdgeDashed: isDashedStandby || edgeTone === 'offline',
         gwEdgeLabel,
+        gwEdgeRateLabel,
+        trafficBps: wanTrafficBps,
         gwEdgeTone: edgeTone,
         gwEdgeAnimated: isActive,
         gwEdgeDashed: isDashedStandby || edgeTone === 'offline',
@@ -1245,6 +1412,11 @@ export function buildTopologyGraph(
       }
       uplinkNode.matchedSearch = matchesSearchQuery(uplinkNode, q)
 
+      const portBps = getPortBps(matchingWanPort)
+      const wanRxBps = portBps.hasData ? portBps.rxBps : Math.max(0, Number(iface.rxMbps || 0) * 125_000)
+      const wanTxBps = portBps.hasData ? portBps.txBps : Math.max(0, Number(iface.txMbps || 0) * 125_000)
+      const wanTrafficBps = wanRxBps + wanTxBps
+
       uplinkPairs.push({
         sourceNode,
         uplinkNode,
@@ -1254,6 +1426,8 @@ export function buildTopologyGraph(
         gwEdgeLabel: isUp
           ? `${wanLabel} · ${formatLinkSpeedShort(matchingWanPort?.speedMbps || 1000)}`
           : `${wanLabel} · Down`,
+        gwEdgeRateLabel: isUp ? formatEdgeRate(wanRxBps, wanTxBps) : undefined,
+        trafficBps: wanTrafficBps,
         gwEdgeTone: isUp ? 'active' : 'offline',
         gwEdgeAnimated: isUp,
         gwEdgeDashed: !isUp,
@@ -1299,10 +1473,10 @@ export function buildTopologyGraph(
   // =========================================================================
   // Deterministic 3-Zone Paired Sources -> Uplinks -> Gateway -> Downstream Tree
   // =========================================================================
-  const LEVEL_GAP = orientation === 'LR' ? 112 : 92
+  const LEVEL_GAP = orientation === 'LR' ? 138 : 102
   const SOURCE_GAP = orientation === 'LR' ? 68 : 62
   const SIBLING_GAP = orientation === 'LR' ? 18 : 22
-  const UPLINK_GAP = orientation === 'LR' ? 18 : 22
+  const UPLINK_GAP = orientation === 'LR' ? 20 : 24
   const PADDING = 48
 
   const subtreeSpan = new Map<string, number>()
@@ -1382,6 +1556,8 @@ export function buildTopologyGraph(
     sourceId: string
     targetId: string
     label?: string
+    rateLabel?: string
+    trafficBps?: number
     tone: TopologyEdgeTone
     animated?: boolean
     slowAnimated?: boolean
@@ -1431,6 +1607,7 @@ export function buildTopologyGraph(
       rawEdges.push({
         sourceId: pair.sourceNode.id,
         targetId: pair.uplinkNode.id,
+        trafficBps: pair.trafficBps,
         tone: pair.srcEdgeTone,
         animated: pair.srcEdgeAnimated,
         dashed: pair.srcEdgeDashed,
@@ -1439,6 +1616,8 @@ export function buildTopologyGraph(
         sourceId: pair.uplinkNode.id,
         targetId: gatewayNode.id,
         label: pair.gwEdgeLabel,
+        rateLabel: pair.gwEdgeRateLabel,
+        trafficBps: pair.trafficBps,
         tone: pair.gwEdgeTone,
         animated: pair.gwEdgeAnimated,
         dashed: pair.gwEdgeDashed,
@@ -1469,6 +1648,8 @@ export function buildTopologyGraph(
           sourceId: item.node.id,
           targetId: ch.node.id,
           label: ch.edgeLabel,
+          rateLabel: ch.edgeRateLabel,
+          trafficBps: ch.edgeTrafficBps,
           tone: ch.edgeTone ?? 'gigabit',
           animated: ch.edgeAnimated,
           slowAnimated: ch.edgeSlowAnimated,
@@ -1487,6 +1668,8 @@ export function buildTopologyGraph(
       sourceId: gatewayNode.id,
       targetId: ch.node.id,
       label: ch.edgeLabel,
+      rateLabel: ch.edgeRateLabel,
+      trafficBps: ch.edgeTrafficBps,
       tone: ch.edgeTone ?? 'gigabit',
       animated: ch.edgeAnimated,
       slowAnimated: ch.edgeSlowAnimated,
@@ -1508,6 +1691,8 @@ export function buildTopologyGraph(
       sourceId: raw.sourceId,
       targetId: raw.targetId,
       label: raw.label,
+      rateLabel: raw.rateLabel,
+      trafficBps: raw.trafficBps,
       tone: raw.tone,
       animated: raw.animated,
       slowAnimated: raw.slowAnimated,
