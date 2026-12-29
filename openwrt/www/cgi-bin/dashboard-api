@@ -47,6 +47,49 @@ local function read_file(path)
 	return data
 end
 
+local function file_exists(path)
+	local f = io.open(path, "r")
+	if f then
+		f:close()
+		return true
+	end
+	return false
+end
+
+local function detect_luci_paths()
+	local status_menu = read_file("/usr/share/luci/menu.d/luci-mod-status.json") or ""
+	local system_menu = read_file("/usr/share/luci/menu.d/luci-mod-system.json") or ""
+
+	-- OpenWrt 24.10+/SNAPSHOT registers admin/status/routesj when ip-tiny or ip-full is installed,
+	-- and admin/status/routes only when neither iproute2 package is present.
+	local has_ip_pkg = file_exists("/usr/libexec/ip-tiny") or file_exists("/usr/libexec/ip-full")
+	local routes = "/cgi-bin/luci/admin/status/routes"
+	if status_menu:find('"admin/status/routesj"', 1, true) and has_ip_pkg then
+		routes = "/cgi-bin/luci/admin/status/routesj"
+	end
+
+	-- OpenWrt SNAPSHOT moved System Log from admin/status/syslog to admin/status/logs/syslog.
+	local syslog = "/cgi-bin/luci/admin/status/syslog"
+	if status_menu:find('"admin/status/logs/syslog"', 1, true) then
+		syslog = "/cgi-bin/luci/admin/status/logs/syslog"
+	end
+
+	-- Mount Points (admin/system/mounts) is only registered when block-mount (/sbin/block) is present.
+	local has_mounts = file_exists("/sbin/block")
+		and (system_menu == "" or system_menu:find('"admin/system/mounts"', 1, true) ~= nil)
+	local mounts = has_mounts and "/cgi-bin/luci/admin/system/mounts" or "/cgi-bin/luci/admin/system/system"
+
+	return {
+		routes = routes,
+		syslog = syslog,
+		mounts = mounts,
+		hasMounts = has_mounts,
+		hasMwan3 = file_exists("/usr/share/luci/menu.d/luci-app-mwan3.json"),
+		hasWireless = file_exists("/etc/config/wireless"),
+		hasTtyd = file_exists("/usr/bin/ttyd"),
+	}
+end
+
 local function write_file(path, content)
 	local f = io.open(path, "w")
 	if not f then return false end
@@ -1830,6 +1873,7 @@ local payload = {
 		active = ct_active,
 		max = ct_max,
 	},
+	luciPaths = detect_luci_paths(),
 	servers = probed_servers,
 	cameras = probed_cameras,
 }

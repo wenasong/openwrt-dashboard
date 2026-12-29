@@ -21,3 +21,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Storage mount reporting reads real filesystem types from `/proc/mounts` and deduplicates repeated mount entries.
 - Updated default UI branding, manifest, quick links (`Multi-WAN` replacing `Ruijie eWeb`), and router origin defaults from `:8088` to standard port `80` while maintaining `:8088` compatibility.
 - Allowed empty-password login submission in `LoginView.tsx` for fresh OpenWrt installs before `passwd` is configured (enforced by `ubus` once set).
+
+### Fixed
+- Fixed `404 Not Found` on LuCI shortcuts across OpenWrt SNAPSHOT / 24.10 by dynamically detecting registered LuCI paths (`luciPaths`) in `dashboard-api`:
+  - `Routing` resolves to `/cgi-bin/luci/admin/status/routesj` when `ip-tiny` or `ip-full` is installed (falling back to `/cgi-bin/luci/admin/status/routes` otherwise).
+  - `System Logs` quick app resolves to `/cgi-bin/luci/admin/status/logs/syslog` (with automatic `localStorage` migration from `/admin/status/syslog`).
+  - `Mount Points` in `SystemView` checks for `block-mount` (`/sbin/block`) and falls back to `/cgi-bin/luci/admin/system/system` when absent.
+  - Replaced dead `Terminal` (`:7681`) sidebar link with `Wireless` (`/cgi-bin/luci/admin/network/wireless`) unless `ttyd` is installed.

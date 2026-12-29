@@ -53,11 +53,24 @@ export function loadSettings(): DashboardSettings {
       }
     }
     const parsed = JSON.parse(raw) as Partial<DashboardSettings>
+    const migratedQuickApps = parsed.quickApps?.length
+      ? parsed.quickApps.map((app) =>
+          app.url.endsWith('/cgi-bin/luci/admin/status/syslog')
+            ? {
+                ...app,
+                url: app.url.replace(
+                  '/cgi-bin/luci/admin/status/syslog',
+                  '/cgi-bin/luci/admin/status/logs/syslog'
+                ),
+              }
+            : app
+        )
+      : defaultQuickApps
     return {
       ...DEFAULT_SETTINGS,
       routerUrl: defaultOrigin,
       ...parsed,
-      quickApps: parsed.quickApps?.length ? parsed.quickApps : defaultQuickApps,
+      quickApps: migratedQuickApps,
     }
   } catch {
     return {

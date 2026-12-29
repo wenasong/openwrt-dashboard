@@ -15,9 +15,10 @@ import {
   Settings,
   Shield,
   Terminal,
+  Wifi,
   X,
 } from 'lucide-react'
-import type { NavSection } from '../types/dashboard'
+import type { LuciPaths, NavSection } from '../types/dashboard'
 
 interface SidebarProps {
   active: NavSection
@@ -35,6 +36,7 @@ interface SidebarProps {
   collapsed: boolean
   onToggleCollapse: () => void
   routerUrl: string
+  luciPaths?: LuciPaths
   username?: string
   onLogout: () => void
 }
@@ -69,20 +71,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
   collapsed,
   onToggleCollapse,
   routerUrl,
+  luciPaths,
   username,
   onLogout,
 }) => {
   const baseRouter = routerUrl.replace(/\/+$/, '')
   const routerHostOnly = baseRouter.replace(/:\d+$/, '')
   const fwTag = firmwareVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0] || 'OpenWrt'
+  const isLegacyRuijie = baseRouter.includes(':8088')
+  const routesPath =
+    luciPaths?.routes ||
+    (isLegacyRuijie ? '/cgi-bin/luci/admin/status/routes' : '/cgi-bin/luci/admin/status/routesj')
+
+  const extraShortcut = isLegacyRuijie
+    ? { label: 'Ruijie Web', href: `${routerHostOnly}/`, icon: Terminal }
+    : luciPaths?.hasTtyd
+      ? { label: 'Terminal', href: `${routerHostOnly}:7681`, icon: Terminal }
+      : { label: 'Wireless', href: `${baseRouter}/cgi-bin/luci/admin/network/wireless`, icon: Wifi }
 
   const luciLinks = [
-    { label: 'Routing', href: `${baseRouter}/cgi-bin/luci/admin/status/routes`, icon: Network },
+    { label: 'Routing', href: `${baseRouter}${routesPath}`, icon: Network },
     { label: 'Firewall', href: `${baseRouter}/cgi-bin/luci/admin/network/firewall`, icon: Shield },
     { label: 'Interfaces', href: `${baseRouter}/cgi-bin/luci/admin/network/network`, icon: Cpu },
-    ...(baseRouter.includes(':8088')
-      ? [{ label: 'Ruijie Web', href: `${routerHostOnly}/`, icon: Terminal }]
-      : [{ label: 'Terminal', href: `${routerHostOnly}:7681`, icon: Terminal }]),
+    extraShortcut,
     { label: 'LuCI Admin', href: `${baseRouter}/cgi-bin/luci/admin/status/overview`, icon: HardDrive },
   ]
 

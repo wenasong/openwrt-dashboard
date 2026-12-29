@@ -502,6 +502,7 @@ export const App: React.FC = () => {
         collapsed={sidebarCollapsed}
         onToggleCollapse={handleToggleSidebarCollapse}
         routerUrl={settings.routerUrl}
+        luciPaths={snapshot.luciPaths}
         username={authUser}
         onLogout={() => void handleLogout()}
       />

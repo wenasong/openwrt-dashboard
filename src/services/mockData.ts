@@ -56,7 +56,7 @@ export const DEFAULT_QUICK_APPS: QuickAppLink[] = [
     id: 'syslog',
     name: 'System Logs',
     subtitle: 'Logread',
-    url: 'http://192.168.1.1/cgi-bin/luci/admin/status/syslog',
+    url: 'http://192.168.1.1/cgi-bin/luci/admin/status/logs/syslog',
     icon: 'terminal',
     accent: 'from-slate-700 to-slate-900',
     status: 'active',

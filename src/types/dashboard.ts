@@ -234,6 +234,16 @@ export interface QuickAppLink {
   status?: 'active' | 'idle'
 }
 
+export interface LuciPaths {
+  routes: string
+  syslog: string
+  mounts: string
+  hasMounts?: boolean
+  hasMwan3?: boolean
+  hasWireless?: boolean
+  hasTtyd?: boolean
+}
+
 export interface DashboardSnapshot {
   source: 'live' | 'fallback'
   fetchedAt: string
@@ -251,6 +261,7 @@ export interface DashboardSnapshot {
     active: number
     max: number
   }
+  luciPaths?: LuciPaths
   servers: ArmMiniServer[]
   cameras: IpCamera[]
 }

@@ -163,12 +163,13 @@ export const SystemView: React.FC<SystemViewProps> = ({
             </div>
           </div>
           <a
-            href={`${baseRouter}/cgi-bin/luci/admin/system/mounts`}
+            href={`${baseRouter}${snapshot.luciPaths?.mounts || '/cgi-bin/luci/admin/system/system'}`}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
           >
-            Mount Points <ExternalLink className="h-3 w-3" />
+            {snapshot.luciPaths?.hasMounts ? 'Mount Points' : 'System Admin'}{' '}
+            <ExternalLink className="h-3 w-3" />
           </a>
         </div>
 
