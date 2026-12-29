@@ -69,8 +69,9 @@ function getStatusBadge(iface: Mwan3InterfaceStatus): {
     }
   }
   if (norm === 'online') {
+    const isHotStandby = (iface.role || '').toLowerCase() === 'hot-standby'
     return {
-      label: 'Online',
+      label: isHotStandby ? 'Hot-Standby' : 'Online',
       badgeClass: 'bg-emerald-500/15 text-emerald-700 ring-emerald-500/30 dark:text-emerald-300',
       dotClass: 'bg-emerald-500',
       pulse: true,
@@ -118,12 +119,28 @@ function trackDotClass(status: Mwan3TrackTarget['status']): string {
   return 'bg-slate-400 dark:bg-slate-500'
 }
 
+function getTierLabel(iface: Mwan3InterfaceStatus, allInterfaces: Mwan3InterfaceStatus[]): string {
+  const role = (iface.role || '').toLowerCase()
+  if (role === 'hot-standby') {
+    return `Tier ${iface.tier} · Hot-Standby`
+  }
+  const sameTierCount = allInterfaces.filter((item) => item.tier === iface.tier).length
+  if (role === 'primary' || iface.tier === 1) {
+    return sameTierCount > 1 ? `Tier ${iface.tier} · Balance` : `Tier ${iface.tier} · Primary`
+  }
+  return `Tier ${iface.tier}`
+}
+
 export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPaths }) => {
   const interfaces = Array.isArray(mwan3.interfaces) ? mwan3.interfaces : []
   const policies = Array.isArray(mwan3.policies) ? mwan3.policies : []
-  const activeIfaceObj = interfaces.find((i) => i.id === mwan3.activeInterface || i.active)
+  const activeIfaces = interfaces.filter((i) => i.active)
   const activeDisplayName =
-    activeIfaceObj?.name || (mwan3.activeInterface ? mwan3.activeInterface.toUpperCase() : 'None')
+    activeIfaces.length > 0
+      ? activeIfaces.map((i) => i.name).join(' + ')
+      : mwan3.activeInterface
+        ? mwan3.activeInterface.toUpperCase()
+        : 'None'
 
   const mwanLuciHref = resolveRouterLink('/cgi-bin/luci/admin/status/mwan3', routerUrl, luciPaths)
   const mwanLuciTarget = getLinkTarget(mwanLuciHref)
@@ -198,13 +215,16 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
           const normStatus = (iface.status || '').toLowerCase()
           const isOnline = normStatus === 'online'
           const isMuted = !iface.active && !isOnline
+          const tierLabel = getTierLabel(iface, interfaces)
           const sharePct = Math.max(0, Math.min(100, Math.round(Number(iface.trafficPercent || 0))))
           const durationLabel =
             isOnline && (iface.onlineSeconds > 0 || iface.uptimeSeconds > 0)
               ? `Up ${formatShortUptime(iface.onlineSeconds || iface.uptimeSeconds)}`
               : iface.offlineSeconds > 0
                 ? `Down ${formatShortUptime(iface.offlineSeconds)}`
-                : 'Standby'
+                : (iface.role || '').toLowerCase() === 'hot-standby'
+                  ? 'Hot-Standby'
+                  : 'Standby'
 
           return (
             <div
@@ -221,26 +241,26 @@ export const Mwan3Card: React.FC<Mwan3CardProps> = ({ mwan3, routerUrl, luciPath
             >
               <div>
                 {/* Tier / Metric + Status Pill */}
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span
-                      className={`rounded-md px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold ${
+                      className={`whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold ${
                         iface.active || isOnline
                           ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                           : 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-slate-300'
                       }`}
                     >
-                      Tier {iface.tier}
+                      {tierLabel}
                     </span>
                     <span
                       title={`Metric ${iface.metric} · Weight ${iface.weight}`}
-                      className="font-mono-tabular text-[10.5px] text-slate-500 dark:text-slate-400"
+                      className="whitespace-nowrap font-mono-tabular text-[10px] text-slate-500 dark:text-slate-400"
                     >
                       M{iface.metric} · W{iface.weight}
                     </span>
                   </div>
                   <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ${badge.badgeClass}`}
+                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ${badge.badgeClass}`}
                   >
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${badge.dotClass} ${

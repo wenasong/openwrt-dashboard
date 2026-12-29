@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.1.0] - 2026-12-29
 
 ### Added
+- **Smart Load Balance + Hot-Standby `mwan3` tiering & role labels**: `read_mwan3()` detects `smart_balance` active policy members, computes metric-based priority tiers (`Tier 1 · Balance`, `Tier 2 · Hot-Standby`, `Tier 3 · Hot-Standby`) and `role` (`primary` vs `hot-standby`), updates `cellular.mwanRole` dynamically, and `Mwan3Card.tsx` highlights online hot-standby uplinks in emerald green alongside multi-active balanced headers.
 - **FTLC (`0.5.4`) C23 native acceleration as the default `x86_64` engine** (`openwrt/native/`, documented in [ADR-004](docs/decisions/ADR-004-ftlc-native-c23-accelerators.md)) with automatic pure-Lua/Python fallback on ARM64/ARM/MIPS/RISC-V routers:
   - **`dashboard-cgi`** (`64 KB` static ELF, `0` AVX/FMA/BMI2): installed at `/www/cgi-bin/dashboard-api` on `x86_64` (with Lua at `/usr/sbin/dashboard-api-lua`), serving warm cached `GET ?action=overview` directly in C (`system.telemetryEngine: "ftlc-c23-cgi"`) in **`21–22 ms` over LAN** (`11.1–13.1 ms` on-router — **~16.5× faster** than pure Lua's `364 ms`) and transparently handing off mutations/`force=1`/stale meta via `execv`.
   - **Expanded `dashboard-telemetry`** (`146 KB` static ELF, `11.11 ms` avg): now also emits `arp`, `dhcpLeases`, `staticLeases`, `dhcpConfig`, and `luciPaths` in a single zero-fork syscall pass (eliminating `uci` and `ip -4 neigh` forks).

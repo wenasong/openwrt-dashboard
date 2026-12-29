@@ -416,6 +416,7 @@ export interface Mwan3InterfaceStatus {
   metric: number
   weight: number
   tier: number
+  role?: 'primary' | 'hot-standby' | string
   status: 'online' | 'offline' | 'disabled' | 'connecting' | 'disconnecting' | 'unknown' | string
   tracking: string
   enabled: boolean

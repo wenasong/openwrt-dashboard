@@ -2578,13 +2578,14 @@ local function detect_mwan3_active_policy(mwan3_cfg, mwan3_status)
 			return r.use_policy
 		end
 	end
+	if v4_policies.smart_balance then return "smart_balance" end
 	if v4_policies.balanced then return "balanced" end
 	if v4_policies.failover then return "failover" end
 	if v4_policies.wan_wanb then return "wan_wanb" end
 	for pname, _ in pairs(v4_policies) do
 		return pname
 	end
-	return "balanced"
+	return "smart_balance"
 end
 
 local function derive_wan_transport(dev, proto)
@@ -2683,7 +2684,7 @@ local function read_mwan3(mwan3_status, net_dump, rates)
 	-- Lookup metric/weight per interface from active_policy members (fallback to any mwan3 member)
 	local function get_member_mw(iface_id)
 		local best_m, best_w = nil, nil
-		local check_pols = { active_policy, "balanced", "wan_wanb" }
+		local check_pols = { active_policy, "smart_balance", "balanced", "wan_wanb" }
 		for _, pname in ipairs(check_pols) do
 			for _, mname in ipairs((mwan3_cfg.policy_members or {})[pname] or {}) do
 				local m = (mwan3_cfg.members or {})[mname]
@@ -2818,8 +2819,23 @@ local function read_mwan3(mwan3_status, net_dump, rates)
 		end
 	end
 
-	for idx, row in ipairs(iface_rows) do
-		row.tier = idx
+	local min_metric = nil
+	local rank_by_metric = {}
+	local next_tier = 0
+	for _, row in ipairs(iface_rows) do
+		local m = row.metric
+		if not min_metric or m < min_metric then
+			min_metric = m
+		end
+		if not rank_by_metric[m] then
+			next_tier = next_tier + 1
+			rank_by_metric[m] = next_tier
+		end
+	end
+
+	for _, row in ipairs(iface_rows) do
+		row.tier = rank_by_metric[row.metric] or 1
+		row.role = (min_metric and row.metric == min_metric) and "primary" or "hot-standby"
 		if active_iface ~= "" and row.id == active_iface then
 			row.active = true
 		end
@@ -2846,34 +2862,32 @@ local function read_mwan3_role(iface_name, iface_up, mwan3_status)
 		return iface_up and "Active" or "Standby"
 	end
 
-	-- Determine active policy traffic from ubus mwan3 status if available
-	if type(mwan3_status) == "table" and type(mwan3_status.policies) == "table" then
-		local v4 = mwan3_status.policies.ipv4
-		if type(v4) == "table" then
-			local pol = v4.balanced or v4.wan_wanb
-			if type(pol) == "table" then
-				for _, entry in ipairs(pol) do
-					if type(entry) == "table" and entry.interface == iface_name and (tonumber(entry.percent) or 0) > 0 then
-						return "Active Failover"
-					end
-				end
-			end
-		end
-	end
-
 	local mwan3_cfg = parse_mwan3_config()
+	local active_policy = detect_mwan3_active_policy(mwan3_cfg, mwan3_status)
 	local members = mwan3_cfg.members or {}
 	local policy_members = mwan3_cfg.policy_members or {}
 
+	-- Determine metric and distinct-metric tier within active policy
+	local chosen_pol = nil
+	for _, pname in ipairs({ active_policy, "smart_balance", "balanced", "wan_wanb" }) do
+		if policy_members[pname] and #policy_members[pname] > 0 then
+			chosen_pol = pname
+			break
+		end
+	end
+
 	local best_metric = nil
-	local check_policies = { "balanced", "wan_wanb" }
-	for _, pname in ipairs(check_policies) do
-		for _, mname in ipairs(policy_members[pname] or {}) do
+	local metric_set = {}
+	if chosen_pol then
+		for _, mname in ipairs(policy_members[chosen_pol] or {}) do
 			local m = members[mname]
-			if m and m.interface == iface_name then
+			if m and m.metric then
 				local met = tonumber(m.metric)
-				if met and (not best_metric or met < best_metric) then
-					best_metric = met
+				if met then
+					metric_set[met] = true
+					if m.interface == iface_name and (not best_metric or met < best_metric) then
+						best_metric = met
+					end
 				end
 			end
 		end
@@ -2889,17 +2903,60 @@ local function read_mwan3_role(iface_name, iface_up, mwan3_status)
 		end
 	end
 
+	local sorted_metrics = {}
+	for met, _ in pairs(metric_set) do
+		sorted_metrics[#sorted_metrics + 1] = met
+	end
+	table.sort(sorted_metrics)
+	local min_metric = sorted_metrics[1] or 1
+	local tier = nil
+	if best_metric then
+		for idx, met in ipairs(sorted_metrics) do
+			if met == best_metric then
+				tier = idx
+				break
+			end
+		end
+		if not tier then
+			tier = best_metric
+		end
+	end
+
+	-- Determine active policy traffic from ubus mwan3 status if available
+	local carrying_traffic = false
+	if type(mwan3_status) == "table" and type(mwan3_status.policies) == "table" then
+		local v4 = mwan3_status.policies.ipv4
+		if type(v4) == "table" then
+			local pol = v4[active_policy] or v4.smart_balance or v4.balanced or v4.wan_wanb
+			if type(pol) == "table" then
+				for _, entry in ipairs(pol) do
+					if type(entry) == "table" and entry.interface == iface_name and (tonumber(entry.percent) or 0) > 0 then
+						carrying_traffic = true
+						break
+					end
+				end
+			end
+		end
+	end
+
 	local mwan_if = (type(mwan3_status) == "table" and type(mwan3_status.interfaces) == "table")
 		and mwan3_status.interfaces[iface_name] or nil
 	local mwan_online = (type(mwan_if) == "table" and mwan_if.status == "online")
 
-	if best_metric and best_metric > 1 then
-		if mwan_online or iface_up then return "Failover (Online)" end
-		return "Failover"
-	elseif best_metric == 1 then
+	if best_metric and best_metric > min_metric then
+		if carrying_traffic then
+			return "Active Failover (Tier " .. tostring(tier) .. ")"
+		end
+		if mwan_online or iface_up then
+			return "Hot-Standby (Tier " .. tostring(tier) .. ", Online)"
+		end
+		return "Hot-Standby (Tier " .. tostring(tier) .. ")"
+	elseif best_metric then
+		if carrying_traffic then return "Primary (Active)" end
 		if mwan_online or iface_up then return "Primary (Online)" end
 		return "Primary"
 	end
+	if carrying_traffic then return "Active Failover" end
 	return (mwan_online or iface_up) and "Online" or "Standby"
 end
 
